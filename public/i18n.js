@@ -242,6 +242,16 @@ const PT = {
   'This request has already been dealt with': 'Este pedido já foi resolvido', 'Too many requests this hour. Please wait a little.': 'Pedidos demais nesta hora. Espere um pouco.',
   'A part in your basket is no longer available. Refresh the page.': 'Uma peça da sua cesta não está mais disponível. Atualize a página.',
   'At most 1000 of one part': 'No máximo 1000 de uma peça', 'Notifications could not be turned on': 'Não deu para ativar as notificações', 'Reply': 'Resposta', 'Your name': 'Seu nome',
+  // stage 8: add found stock, last counted, big differences
+  'Last counted {d}': 'Última contagem {d}', 'Never counted': 'Nunca contado', 'Add found stock': 'Adicionar estoque encontrado',
+  'Start count: what you count replaces the stock. Add found stock: what you type is added to the stock.': 'Iniciar contagem: o que você conta substitui o estoque. Adicionar estoque encontrado: o que você digita é somado ao estoque.',
+  '{n} big': '{n} grandes', 'Big differences (10+ units or 20%+) are listed first. Worth a second look before you confirm.': 'Diferenças grandes (10+ unidades ou 20%+) aparecem primeiro. Vale conferir de novo antes de confirmar.',
+  'Type how many you found. Blank = nothing to add. Your numbers are kept on this device until you confirm.': 'Digite quantos você encontrou. Em branco = nada a adicionar. Seus números ficam guardados neste aparelho até você confirmar.',
+  'Only parts with a number': 'Só peças com número', 'Found': 'Encontrado', 'New stock': 'Novo estoque', 'e.g. found in the back store': 'ex.: encontrado no depósito dos fundos',
+  'Review and add': 'Revisar e adicionar', 'Clear all numbers': 'Apagar todos os números', '{n} parts, {u} units to add': '{n} peça(s), {u} unidades a adicionar',
+  'Nothing to add yet. Type a number next to the parts you found.': 'Nada a adicionar ainda. Digite um número ao lado das peças encontradas.',
+  'Add this stock?': 'Adicionar este estoque?', 'Saved as "Found" adjustments. Mistakes can be fixed later with Adjust stock.': 'Salvo como ajustes "Encontrado". Erros podem ser corrigidos depois em Ajustar estoque.',
+  'Yes, add to stock': 'Sim, adicionar ao estoque', 'Added {u} units across {n} parts': '{u} unidades adicionadas em {n} peça(s)', 'Nothing to add': 'Nada a adicionar',
 };
 
 // Server messages with names or numbers in them

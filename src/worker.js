@@ -482,17 +482,21 @@ function moveStmt(db, m, who, now) {
 }
 
 async function listParts(db) {
-  const [p, v, s, ph] = await db.batch([
+  const [p, v, s, ph, lc] = await db.batch([
     db.prepare('SELECT * FROM parts ORDER BY CAST(part_no AS INTEGER)'),
     db.prepare('SELECT * FROM variants ORDER BY used, colour COLLATE NOCASE'),
     db.prepare('SELECT variant_id, SUM(qty) AS stock, MAX(at) AS last_move FROM moves GROUP BY variant_id'),
     db.prepare('SELECT part_id, MIN(id) AS photo_id, COUNT(*) AS n FROM photos WHERE deleted = 0 GROUP BY part_id'),
+    // last confirmed count per colour / used version (only lines that were really counted)
+    db.prepare(`SELECT cl.variant_id, MAX(c.finished_at) AS at FROM count_lines cl JOIN counts c ON c.id = cl.count_id
+      WHERE c.status = 'done' AND cl.counted IS NOT NULL GROUP BY cl.variant_id`),
   ]);
   const stock = Object.fromEntries(s.results.map((r) => [r.variant_id, r]));
+  const counted = Object.fromEntries(lc.results.map((r) => [r.variant_id, r.at]));
   const photo = Object.fromEntries(ph.results.map((r) => [r.part_id, r]));
   const byPart = {};
   for (const x of v.results) {
-    (byPart[x.part_id] ||= []).push({ ...x, stock: stock[x.id]?.stock || 0, last_move: stock[x.id]?.last_move || null });
+    (byPart[x.part_id] ||= []).push({ ...x, stock: stock[x.id]?.stock || 0, last_move: stock[x.id]?.last_move || null, last_counted: counted[x.id] || null });
   }
   return p.results.map((r) => ({ ...r, variants: byPart[r.id] || [], photo_id: photo[r.id]?.photo_id || null, photo_count: photo[r.id]?.n || 0 }));
 }
@@ -680,6 +684,34 @@ async function handlePhotos(request, db, parts, who, url) {
     return json({ ok: true });
   }
   throw new HttpError(405, 'Method not allowed');
+}
+
+// ---------------------------------------------------------------------
+// Add found stock in bulk – POST /api/moves/found { note, lines: [{ variant_id, qty }] }
+// Each line is ADDED to stock as an adjustment with reason "found" (a count replaces stock; this adds to it).
+// ---------------------------------------------------------------------
+const MAX_FOUND_LINES = 500;
+async function bulkFound(request, db, who) {
+  if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+  const now = new Date().toISOString();
+  const body = await request.json();
+  const note = text(body.note, 'Note', 450);
+  if (!Array.isArray(body.lines) || !body.lines.length) throw new HttpError(400, 'Nothing to add');
+  if (body.lines.length > MAX_FOUND_LINES) throw new HttpError(400, `At most ${MAX_FOUND_LINES} lines`);
+  const lines = body.lines.map((l) => ({ variant_id: uuid(l.variant_id, 'Part'), qty: wholeNumber(l.qty, 'Quantity', { min: 1 }) }));
+  if (new Set(lines.map((l) => l.variant_id)).size !== lines.length) throw new HttpError(400, 'The same part is listed twice');
+  const { results } = await db.prepare(`SELECT v.id, v.sku, v.cost_pence, v.deleted, p.cost_pence AS part_cost, p.deleted AS part_deleted
+    FROM variants v JOIN parts p ON p.id = v.part_id`).all();
+  const vs = Object.fromEntries(results.map((r) => [r.id, r]));
+  for (const l of lines) if (!vs[l.variant_id] || vs[l.variant_id].deleted || vs[l.variant_id].part_deleted) throw new HttpError(400, 'A part on this list is archived or missing');
+  const batchId = crypto.randomUUID();
+  await db.batch([
+    ...lines.map((l) => moveStmt(db, { variant_id: l.variant_id, type: 'adjust', qty: l.qty, cost_pence: vs[l.variant_id].cost_pence ?? vs[l.variant_id].part_cost,
+      reason: 'found', batch_id: batchId, note: ['Bulk add', note].filter(Boolean).join(' · ') }, who, now)),
+    logStmt(db, who, 'moves', batchId, 'found stock added', { lines: lines.length, units: lines.reduce((a, l) => a + l.qty, 0), note,
+      items: lines.slice(0, 100).map((l) => ({ sku: vs[l.variant_id].sku, qty: l.qty })) }),
+  ]);
+  return json({ ok: true, lines: lines.length, units: lines.reduce((a, l) => a + l.qty, 0) });
 }
 
 // ---------------------------------------------------------------------
@@ -1473,7 +1505,9 @@ async function handleApi(request, env, ctx) {
       return handleParts(request, db, parts, who, url);
     case 'variants': return handleVariants(request, db, parts, who);
     case 'photos': return handlePhotos(request, db, parts, who, url);
-    case 'moves': return handleMoves(request, db, parts, who);
+    case 'moves':
+      if (parts[1] === 'found') return bulkFound(request, db, who);
+      return handleMoves(request, db, parts, who);
     case 'orders': return handleOrders(request, db, parts, who);
     case 'shipments': return handleShipments(request, db, parts, who);
     case 'counts': return handleCounts(request, db, parts, who);

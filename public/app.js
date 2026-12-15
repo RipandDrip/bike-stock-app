@@ -225,7 +225,7 @@ function partDetails(el, p, refresh, formEl, render) {
       ${p.notes ? `<dt>${t('Notes')}</dt><dd>${esc(p.notes)}</dd>` : ''}
     </dl>
     <table class="vt"><thead><tr><th>${t('Version')}</th><th>SKU</th><th class="num">${t('Stock')}</th><th class="num">${t('Cost')}</th></tr></thead>
-      <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}</td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td></tr>`).join('')}</tbody></table>
+      <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}<br><small class="note">${v.last_counted ? t('Last counted {d}', { d: niceDate(v.last_counted.slice(0, 10)) }) : t('Never counted')}</small></td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td></tr>`).join('')}</tbody></table>
     ${p.photo_count ? '<div class="det-photos"></div>' : ''}
     <div class="actions">
       ${p.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button>` : `
@@ -1076,6 +1076,7 @@ setInterval(() => { if (document.visibilityState === 'visible') refreshBadge(); 
 // ===================== STOCK COUNTS =====================
 const countNo = (n) => 'COUNT-' + String(n).padStart(4, '0');
 async function pageCounts(id) {
+  if (id === 'add') return foundScreen();
   if (id) return countScreen(id);
   app.innerHTML = `<h1>${t('Stock counts')}</h1><div id="form"></div><ul class="list" id="list"><li class="empty">${t('Loading…')}</li></ul>`;
   const formEl = document.getElementById('form'), listEl = document.getElementById('list');
@@ -1087,8 +1088,16 @@ async function pageCounts(id) {
     ${mainCats().map((m) => `<div class="toggles" data-cats><button type="button" class="tgl" data-c="${m.id}" aria-pressed="false"><b>${esc(m.name)}</b></button>
       ${subCats(m.id).map((s) => `<button type="button" class="tgl" data-c="${s.id}" data-parent="${m.id}" aria-pressed="false">${esc(s.name)}</button>`).join('')}</div>`).join('')}
     <label>${t('Note (optional)')}<input name="note" type="text" maxlength="500"></label>
-    <div class="actions"><button type="submit" class="ybox small">${t('Start count')}</button></div></form>`;
+    <div class="actions"><button type="submit" class="ybox small">${t('Start count')}</button>
+      <button type="button" class="ybox small white" data-act="found">+ ${t('Add found stock')}</button></div>
+    <p class="note">${t('Start count: what you count replaces the stock. Add found stock: what you type is added to the stock.')}</p></form>`;
   const f = formEl.querySelector('form');
+  f.querySelector('[data-act=found]').onclick = () => {
+    const ids = [...picked];
+    const all = new Set([...ids, ...CATS.filter((c) => ids.includes(c.parent_id)).map((c) => c.id)]);
+    saveSetting('stock-found-scope', ids.length ? JSON.stringify({ ids: [...all], text: ids.map((x) => catPath(x)).join(', ') }) : '');
+    location.hash = '#/counts/add';
+  };
   const sync = () => {
     f.querySelector('[data-all]').setAttribute('aria-pressed', String(!picked.size));
     f.querySelectorAll('[data-c]').forEach((b) => {
@@ -1121,6 +1130,93 @@ async function pageCounts(id) {
   } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
 }
 
+// A count difference is "big" when it is 10+ units, or 20%+ of what was expected
+const isBig = (expected, counted) => { const d = Math.abs(counted - expected); return d >= 10 || (expected > 0 ? d / expected >= 0.2 : d > 0); };
+function diffText(expected, counted) {
+  if (counted === null || counted === undefined) return '';
+  const d = counted - expected;
+  return d === 0 ? '✓' : (isBig(expected, counted) ? '⚠ ' : '') + (d > 0 ? '+' + d : d);
+}
+
+// ===================== ADD FOUND STOCK (many parts at once; numbers are ADDED to stock) =====================
+async function foundScreen() {
+  app.innerHTML = `<p class="note">${t('Loading…')}</p>`;
+  try { await Promise.all([loadParts(), CATS.length ? null : loadCats()]); } catch (e) { app.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  let scope = null;
+  try { scope = JSON.parse(localStorage.getItem('stock-found-scope') || 'null'); } catch (e) { scope = null; }
+  let draft = {};
+  try { draft = JSON.parse(localStorage.getItem('stock-found-draft') || '{}'); } catch (e) { draft = {}; }
+  const rows = allVersions().filter((v) => !scope || scope.ids.includes(v.part.category_id) || draft[v.id]);
+  let q = '', onlyEntered = false;
+  app.innerHTML = `<div class="page-head"><h1>${t('Add found stock')}</h1><a class="btn-plain" href="#/counts">← ${t('Back')}</a></div>
+    <p class="note">${esc(scope ? scope.text : t('Whole warehouse'))} · ${t('Type how many you found. Blank = nothing to add. Your numbers are kept on this device until you confirm.')}</p>
+    <div id="sum" class="info" style="margin:12px 0"></div>
+    <input type="search" id="q" placeholder="${esc(t('Find a part'))}" style="margin-bottom:10px">
+    <div class="chips"><button type="button" class="chip" data-x="entered" aria-pressed="false">${t('Only parts with a number')}</button></div>
+    <table class="vt count-t"><thead><tr><th>${t('Part')}</th><th class="num">${t('In stock')}</th><th class="num">${t('Found')}</th><th class="num">${t('New stock')}</th></tr></thead><tbody></tbody></table>
+    <label style="margin-top:14px">${t('Note (optional)')}<input name="note" type="text" maxlength="450" placeholder="${esc(t('e.g. found in the back store'))}"></label>
+    <div id="review"></div>
+    <div class="actions"><button type="button" class="ybox small" data-act="review">${t('Review and add')}</button>
+      <button type="button" class="btn-plain btn-danger" data-act="clear">${t('Clear all numbers')}</button></div>`;
+  const tbody = app.querySelector('tbody'), sum = app.querySelector('#sum'), review = app.querySelector('#review'), noteEl = app.querySelector('[name=note]');
+  noteEl.value = draft._note || '';
+  const entered = () => rows.filter((v) => draft[v.id] > 0);
+  const keep = () => saveSetting('stock-found-draft', Object.keys(draft).length ? JSON.stringify(draft) : '');
+  function summary() {
+    const e = entered();
+    sum.innerHTML = `<h3>${t('{n} parts, {u} units to add', { n: e.length, u: e.reduce((a, v) => a + draft[v.id], 0) })}</h3>`;
+  }
+  function draw() {
+    const s = q.trim().toLowerCase();
+    const list = rows.filter((v) => (!onlyEntered || draft[v.id] > 0) && (!s || [v.part.part_no, v.part.name, v.part.order_name, v.sku, v.colour].some((x) => String(x || '').toLowerCase().includes(s))));
+    tbody.innerHTML = list.map((v) => `<tr><td>${esc(v.label)}<br><small class="note">${esc(v.sku)}</small></td><td class="num">${v.stock}</td>
+      <td class="num"><input type="number" inputmode="numeric" min="0" step="1" value="${draft[v.id] || ''}" data-v="${v.id}" aria-label="${esc(t('Found'))}"></td>
+      <td class="num new">${draft[v.id] ? v.stock + draft[v.id] : ''}</td></tr>`).join('') || `<tr><td colspan="4" class="note">${t('No parts match.')}</td></tr>`;
+    summary();
+  }
+  draw();
+  app.querySelector('#q').addEventListener('input', (ev) => { q = ev.target.value; draw(); });
+  app.querySelector('.chips').onclick = (ev) => { const b = ev.target.closest('[data-x]'); if (!b) return; onlyEntered = !onlyEntered; b.setAttribute('aria-pressed', String(onlyEntered)); draw(); };
+  noteEl.addEventListener('input', () => { if (noteEl.value) draft._note = noteEl.value; else delete draft._note; keep(); });
+  tbody.addEventListener('input', (ev) => {
+    const id = ev.target.dataset.v; if (!id) return;
+    const n = Math.floor(Number(ev.target.value));
+    if (ev.target.value !== '' && n > 0) draft[id] = n; else delete draft[id];
+    const v = rows.find((x) => x.id === id);
+    ev.target.closest('tr').querySelector('.new').textContent = draft[id] ? v.stock + draft[id] : '';
+    keep(); summary(); review.innerHTML = '';
+  });
+  tbody.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || !ev.target.dataset.v) return;
+    ev.preventDefault();
+    const inputs = [...tbody.querySelectorAll('[data-v]')]; const i = inputs.indexOf(ev.target);
+    if (inputs[i + 1]) inputs[i + 1].focus(); else ev.target.blur();
+  });
+  app.addEventListener('click', async (ev) => {
+    const act = ev.target.closest('[data-act]')?.dataset.act; if (!act) return;
+    if (act === 'clear') { for (const k of Object.keys(draft)) delete draft[k]; noteEl.value = ''; keep(); review.innerHTML = ''; draw(); }
+    if (act === 'review') {
+      const e = entered();
+      if (!e.length) return toast(t('Nothing to add yet. Type a number next to the parts you found.'));
+      review.innerHTML = `<div class="panel"><h2>${t('Add this stock?')}</h2>
+        <table class="vt"><tbody>${e.map((v) => `<tr><td>${esc(v.label)}<br><small class="note">${esc(v.sku)}</small></td><td class="num">${v.stock} → ${v.stock + draft[v.id]}</td><td class="num ok-t">+${draft[v.id]}</td></tr>`).join('')}</tbody></table>
+        <p class="note">${t('Saved as "Found" adjustments. Mistakes can be fixed later with Adjust stock.')}</p>
+        <div class="actions"><button type="button" class="ybox small" data-act="do-add">${t('Yes, add to stock')}</button><button type="button" class="btn-plain" data-act="close-r">${t('Back')}</button></div></div>`;
+      review.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (act === 'close-r') review.innerHTML = '';
+    if (act === 'do-add') {
+      const btn = ev.target.closest('button'); btn.disabled = true;
+      try {
+        const r = await api('moves/found', { method: 'POST', body: { note: noteEl.value, lines: entered().map((v) => ({ variant_id: v.id, qty: draft[v.id] })) } });
+        saveSetting('stock-found-draft', ''); saveSetting('stock-found-scope', '');
+        toast(t('Added {u} units across {n} parts', { u: r.units, n: r.lines }));
+        location.hash = '#/counts';
+      } catch (e) { toast(e.message); btn.disabled = false; }
+    }
+  });
+}
+
 async function countScreen(id) {
   app.innerHTML = `<p class="note">${t('Loading…')}</p>`;
   let c;
@@ -1143,14 +1239,15 @@ async function countScreen(id) {
   function summary() {
     const done = c.lines.filter((l) => l.counted !== null);
     const diffs = done.filter((l) => l.counted !== base(l));
-    sum.innerHTML = `<h3>${t('{d} of {n} counted', { d: done.length, n: c.lines.length })}</h3>${t('{n} differences so far', { n: diffs.length })}${c.status === 'done' ? ' · ' + t('Confirmed {d}', { d: niceDateTime(c.finished_at) }) : ''}`;
+    const big = diffs.filter((l) => isBig(base(l), l.counted)).length;
+    sum.innerHTML = `<h3>${t('{d} of {n} counted', { d: done.length, n: c.lines.length })}</h3>${t('{n} differences so far', { n: diffs.length })}${big ? ` · <b class="neg">⚠ ${t('{n} big', { n: big })}</b>` : ''}${c.status === 'done' ? ' · ' + t('Confirmed {d}', { d: niceDateTime(c.finished_at) }) : ''}`;
   }
   function row(l) {
     const d = l.counted === null ? '' : l.counted - base(l);
-    return `<tr data-id="${l.id}"><td>${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
+    return `<tr data-id="${l.id}" class="${l.counted !== null && isBig(base(l), l.counted) ? 'big' : ''}"><td>${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
       <td class="num exp">${base(l)}</td>
       <td class="num">${open ? `<input type="number" inputmode="numeric" min="0" step="1" value="${l.counted ?? ''}" data-line="${l.id}" aria-label="${esc(t('Counted'))}">` : (l.counted ?? '–')}</td>
-      <td class="num diff ${d !== '' && d !== 0 ? 'neg' : ''}">${d === '' ? '' : d > 0 ? '+' + d : d === 0 ? '✓' : d}</td></tr>`;
+      <td class="num diff ${d !== '' && d !== 0 ? 'neg' : ''}">${diffText(base(l), l.counted)}</td></tr>`;
   }
   function draw() {
     const s = q.trim().toLowerCase();
@@ -1183,7 +1280,8 @@ async function countScreen(id) {
     l.counted = ev.target.value === '' ? null : Number(ev.target.value);
     pending.set(lid, ev.target.value === '' ? null : ev.target.value);
     const tr = ev.target.closest('tr'); const d = l.counted === null ? '' : l.counted - base(l);
-    const cell = tr.querySelector('.diff'); cell.textContent = d === '' ? '' : d > 0 ? '+' + d : d === 0 ? '✓' : d; cell.classList.toggle('neg', d !== '' && d !== 0);
+    const cell = tr.querySelector('.diff'); cell.textContent = diffText(base(l), l.counted); cell.classList.toggle('neg', d !== '' && d !== 0);
+    tr.classList.toggle('big', l.counted !== null && isBig(base(l), l.counted));
     summary();
     clearTimeout(timer); timer = setTimeout(flush, 700);
   });
@@ -1203,12 +1301,15 @@ async function countScreen(id) {
     }
     if (act === 'confirm') {
       await flush();
-      const done = c.lines.filter((l) => l.counted !== null), diffs = done.filter((l) => l.counted !== l.expected);
+      const done = c.lines.filter((l) => l.counted !== null);
+      const diffs = done.filter((l) => l.counted !== l.expected)
+        .sort((a, b) => (isBig(b.expected, b.counted) - isBig(a.expected, a.counted)) || (Math.abs(b.counted - b.expected) - Math.abs(a.counted - a.expected)));
       const left = c.lines.length - done.length;
       confirmEl.innerHTML = `<div class="panel"><h2>${t('Confirm count')}</h2>
         <p>${t('{n} lines counted, {d} with a difference.', { n: done.length, d: diffs.length })}</p>
+        ${diffs.some((l) => isBig(l.expected, l.counted)) ? `<p class="neg">⚠ ${t('Big differences (10+ units or 20%+) are listed first. Worth a second look before you confirm.')}</p>` : ''}
         ${left ? `<p class="check bad">${t('{n} lines not counted. Their stock stays as it is.', { n: left })}</p>` : ''}
-        ${diffs.length ? `<table class="vt"><tbody>${diffs.map((l) => `<tr><td>${esc(l.sku)} ${esc(l.name)}</td><td class="num">${l.expected} → ${l.counted}</td><td class="num neg">${l.counted - l.expected > 0 ? '+' : ''}${l.counted - l.expected}</td></tr>`).join('')}</tbody></table>` : ''}
+        ${diffs.length ? `<table class="vt"><tbody>${diffs.map((l) => `<tr class="${isBig(l.expected, l.counted) ? 'big' : ''}"><td>${isBig(l.expected, l.counted) ? '⚠ ' : ''}${esc(l.sku)} ${esc(l.name)}</td><td class="num">${l.expected} → ${l.counted}</td><td class="num neg">${l.counted - l.expected > 0 ? '+' : ''}${l.counted - l.expected}</td></tr>`).join('')}</tbody></table>` : ''}
         <p class="note">${t('Differences are saved as count adjustments. This can\'t be undone, but later corrections are just new adjustments.')}</p>
         <div data-moved></div>
         <div class="actions"><button type="button" class="ybox small" data-act="do-confirm">${t('Confirm count')}</button><button type="button" class="btn-plain" data-act="close-c">${t('Back')}</button></div></div>`;

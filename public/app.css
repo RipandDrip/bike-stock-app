@@ -987,3 +987,7 @@ table.rep tfoot td { border-top: 2px solid var(--ink); }
 .basket-bar[hidden] { display: none; }
 .shop-page main { padding-bottom: 90px; }
 .shop-page .vt input[type=number] { width: 70px; }
+
+/* ---------- add found stock, big count differences ---------- */
+tr.big td { background: color-mix(in srgb, #c0271d 12%, transparent); }
+tr.big td.diff { font-weight: 700; }
