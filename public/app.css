@@ -944,3 +944,22 @@ a.head { display: flex; color: inherit; }
   .count-t input[type=number] { width: 62px; }
   .count-t small.note { word-break: break-all; }
 }
+.rep-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 8px 0; }
+.rep-head .actions { margin-top: 0; }
+.rep-sum { margin: 8px 0 12px; }
+.rep-wrap { overflow-x: auto; }
+table.rep { font-size: 14px; }
+table.rep td, table.rep th { white-space: nowrap; }
+table.rep tr.rep-group td { font-weight: 700; border-top: 2px solid var(--ink); }
+table.rep tr.rep-cat td { font-weight: 700; }
+table.rep td:first-child { white-space: pre; }
+table.rep tfoot td { border-top: 2px solid var(--ink); }
+@media print {
+  body { color: #000 !important; }
+  .tabs, .no-print, .page-head .ybox { display: none !important; }
+  h1 { font-size: 20px; }
+  table.rep { font-size: 11px; }
+  table.rep td, table.rep th { padding: 3px 5px; white-space: normal; }
+  .info { border: 1px solid #999; box-shadow: none; }
+  .rep-wrap { overflow: visible; }
+}

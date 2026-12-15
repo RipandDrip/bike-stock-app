@@ -195,6 +195,22 @@ const PT = {
   'There are no parts to count in that choice': 'Não há peças para contar nessa escolha', 'Count not found': 'Contagem não encontrada',
   'This count is already finished': 'Esta contagem já foi finalizada', 'Nothing has been counted yet': 'Nada foi contado ainda',
   'Count must be a whole number': 'A contagem deve ser um número inteiro',
+  // reports
+  'Reports': 'Relatórios', 'Movements, shops, stock, orders': 'Movimentações, lojas, estoque, pedidos', 'Movements': 'Movimentações',
+  'Sent to shops': 'Enviados para lojas', 'Stock on hand': 'Estoque atual', 'Order differences': 'Diferenças nos pedidos', 'From': 'De', 'To': 'Até',
+  'Part: name, Part ID or SKU': 'Peça: nome, ID ou SKU', 'Only the newest 20,000 movements are shown. Pick fewer dates.': 'Só as 20.000 movimentações mais recentes são mostradas. Escolha menos datas.',
+  'Download for Excel': 'Baixar para o Excel', 'Nothing for these filters.': 'Nada para esses filtros.',
+  '{n} movements · in {i} ({iv}) · out {o} ({ov}) · net {t}': '{n} movimentações · entrada {i} ({iv}) · saída {o} ({ov}) · saldo {t}',
+  'Type': 'Tipo', 'Value at cost': 'Valor a preço de custo', 'Details': 'Detalhes', 'Who': 'Quem', 'Total': 'Total', 'Bike / group': 'Bike / grupo',
+  'qty': 'qtd', 'value': 'valor', 'Total qty': 'Qtd total', 'Total value': 'Valor total', 'Now ({d})': 'Agora ({d})',
+  'Bike / group › category / part': 'Bike / grupo › categoria / peça', 'Cost each': 'Custo unitário',
+  'Lines where what arrived is different from what was ordered': 'Linhas em que o que chegou é diferente do que foi pedido', 'Status': 'Situação',
+  'Today': 'Hoje', 'This week': 'Esta semana', 'Last week': 'Semana passada', 'This month': 'Este mês', 'Last month': 'Mês passado', 'This year': 'Este ano',
+  'Pick dates': 'Escolher datas', 'All types': 'Todos os tipos', 'All bikes & groups': 'Todas as bikes e grupos', 'Both shops': 'As duas lojas',
+  'By part': 'Por peça', 'By category': 'Por categoria', 'By bike / group': 'Por bike / grupo', 'Totals only': 'Só totais', 'Show every part': 'Mostrar todas as peças',
+  'Received or closed': 'Recebidos ou fechados', 'All orders with deliveries': 'Todos os pedidos com entregas',
+  'From date looks wrong': 'A data inicial parece errada', 'To date looks wrong': 'A data final parece errada',
+  'The "from" date is after the "to" date': 'A data "de" é depois da data "até"',
 };
 
 // Server messages with names or numbers in them

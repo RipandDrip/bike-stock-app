@@ -1044,6 +1044,23 @@ async function handleCounts(request, db, parts, who) {
   throw new HttpError(404, 'Not found');
 }
 
+// ---------------------------------------------------------------------
+// Reports – GET /api/reports/moves?from=YYYY-MM-DD&to=YYYY-MM-DD
+// Every movement in the dates (newest first) with its part, colour, category and value at cost.
+// The app filters these further (type, shop, category, part) and adds up the totals.
+// ---------------------------------------------------------------------
+async function reportMoves(db, url) {
+  const from = cleanDate(url.searchParams.get('from'), 'From date');
+  const to = cleanDate(url.searchParams.get('to'), 'To date');
+  if (from > to) throw new HttpError(400, 'The "from" date is after the "to" date');
+  const end = new Date(Date.parse(to + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10);
+  const { results } = await db.prepare(`SELECT m.id, m.type, m.qty, m.cost_pence, m.shop, m.reason, m.note, m.at, m.who, m.variant_id,
+      v.sku, v.colour, v.used, p.id AS part_id, p.part_no, p.name, p.category_id
+    FROM moves m JOIN variants v ON v.id = m.variant_id JOIN parts p ON p.id = v.part_id
+    WHERE m.at >= ? AND m.at < ? ORDER BY m.at DESC, m.created_at DESC LIMIT 20001`).bind(from, end).all();
+  return json({ rows: results.slice(0, 20000), more: results.length > 20000 });
+}
+
 // One part's movements, newest first: GET /api/parts/<id>/moves
 async function partMoves(db, id) {
   const { results } = await db.prepare(`SELECT m.*, v.sku, v.colour, v.used FROM moves m JOIN variants v ON v.id = m.variant_id
@@ -1138,6 +1155,9 @@ async function handleApi(request, env) {
     case 'orders': return handleOrders(request, db, parts, who);
     case 'shipments': return handleShipments(request, db, parts, who);
     case 'counts': return handleCounts(request, db, parts, who);
+    case 'reports':
+      if (parts[1] === 'moves' && request.method === 'GET') return reportMoves(db, url);
+      throw new HttpError(404, 'Not found');
     case 'changelog': return handleChangeLog(url, db);
     case 'backup': {
       if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed');

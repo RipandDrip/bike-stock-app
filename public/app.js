@@ -21,7 +21,7 @@ const LOCALE = () => (LANG === 'pt' ? 'pt-BR' : 'en-GB');
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-const money = (p) => (p === null || p === undefined ? '–' : '£' + (Number(p) / 100).toFixed(2));
+const money = (p) => (p === null || p === undefined ? '–' : (p < 0 ? '-£' : '£') + (Math.abs(Number(p)) / 100).toFixed(2));
 // "1.2" or "1.20" -> 120 pence; '' -> null; bad input -> undefined
 function toPence(v) {
   v = String(v ?? '').trim().replace(/^£/, '').replace(',', '.');
@@ -106,10 +106,11 @@ function pageMenu() {
       <a class="ybox" href="#/orders"><b>${t('Orders')}</b><small>${t('Ordered → received')}</small></a>
       <a class="ybox" href="#/send"><b>${t('Send to shop')}</b><small>${t('Stock out to the shops')}</small></a>
       <a class="ybox" href="#/counts"><b>${t('Stock counts')}</b><small>${t('Count, compare, correct')}</small></a>
+      <a class="ybox" href="#/reports"><b>${t('Reports')}</b><small>${t('Movements, shops, stock, orders')}</small></a>
       <a class="ybox" href="#/categories"><b>${t('Categories')}</b><small>${t('Bikes, groups & number ranges')}</small></a>
       <a class="ybox" href="#/settings"><b>${t('Settings')}</b><small>${t('Shops, backups, history')}</small></a>
     </nav>
-    <p class="note" style="margin-top:28px">${t('Coming next: reports.')}</p>`;
+`;
 }
 
 // ===================== PARTS =====================
@@ -1130,6 +1131,208 @@ function printCountSheet(c, withExpected) {
   w.document.close();
 }
 
+// ===================== REPORTS =====================
+// Every report = a title, filters, and a table (the same table is printed and downloaded for Excel). Values are at cost price.
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+function periodDates(p, from, to) {
+  const d = new Date(); d.setHours(12, 0, 0, 0);
+  const monday = (x) => { const y = new Date(x); y.setDate(y.getDate() - ((y.getDay() + 6) % 7)); return y; };
+  if (p === 'today') return [ymd(d), ymd(d)];
+  if (p === 'week') return [ymd(monday(d)), ymd(d)];
+  if (p === 'lastweek') { const m = monday(d); m.setDate(m.getDate() - 7); const e = new Date(m); e.setDate(e.getDate() + 6); return [ymd(m), ymd(e)]; }
+  if (p === 'month') return [ymd(new Date(d.getFullYear(), d.getMonth(), 1)), ymd(d)];
+  if (p === 'lastmonth') return [ymd(new Date(d.getFullYear(), d.getMonth() - 1, 1)), ymd(new Date(d.getFullYear(), d.getMonth(), 0))];
+  if (p === 'year') return [ymd(new Date(d.getFullYear(), 0, 1)), ymd(d)];
+  return [from || ymd(d), to || ymd(d)];
+}
+const PERIODS = [['today', 'Today'], ['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['pick', 'Pick dates']];
+const MOVE_TYPES_UI = [['', 'All types'], ['received', 'Received'], ['sent', 'Sent to shop'], ['adjust', 'Adjustment'], ['count', 'Count'], ['used_in', 'Used stock added'], ['opening', 'Opening stock']];
+const R = { period: 'week', from: '', to: '', type: '', shop: '', top: '', sub: '', cond: 'all', q: '', group: 'part', showParts: false, ostate: 'done' };
+
+function csvDownload(name, head, rows) {
+  // money and quantities go out as plain numbers so Excel can add them up
+  const plain = (v) => { const s = String(v ?? ''); const m = s.match(/^(-?)£(\d+\.\d\d)$/); return m ? m[1] + m[2] : /^\+\d+$/.test(s) ? s.slice(1) : s; };
+  const q = (v0) => { const s = plain(v0).trim(); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const txt = '﻿' + [head, ...rows].map((r) => r.map(q).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([txt], { type: 'text/csv;charset=utf-8' }));
+  a.download = name + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const chipRow = (key, items, cur) => `<div class="chips no-print">${items.map(([v, l]) => `<button type="button" class="chip" data-r="${key}" data-v="${esc(v)}" aria-pressed="${String(cur) === String(v)}">${esc(t(l))}</button>`).join('')}</div>`;
+function catChips() {
+  const subs = R.top ? subCats(R.top) : [];
+  return chipRow('top', [['', 'All bikes & groups'], ...mainCats().map((c) => [c.id, c.name])], R.top)
+    + (subs.length ? chipRow('sub', [['', t('All in {x}', { x: catById(R.top).name })], ...subs.map((c) => [c.id, c.name])], R.sub) : '');
+}
+const inCat = (catId) => (!R.top || topOf(catId) === R.top) && (!R.sub || catId === R.sub);
+const condOk = (used) => R.cond === 'all' || (R.cond === 'used' ? !!used : !used);
+const qtyCell = (n) => (n > 0 ? '+' + n : String(n));
+
+async function pageReports(tab) {
+  const tabs = [['moves', t('Movements')], ['sent', t('Sent to shops')], ['stock', t('Stock on hand')], ['orders', t('Order differences')]];
+  const cur = tabs.some(([k]) => k === tab) ? tab : 'moves';
+  app.innerHTML = `<h1>${t('Reports')}</h1><div class="no-print">${tabsHtml('reports', tabs, cur)}</div>
+    <div id="rfilters"></div><div id="rbody"><p class="note">${t('Loading…')}</p></div>`;
+  const fEl = document.getElementById('rfilters'), bEl = document.getElementById('rbody');
+  try { await Promise.all([loadCats(), loadParts(), api('settings').then((s) => { SETTINGS = s; })]); } catch (e) { bEl.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  let moves = null, movesKey = '', orders = null;
+  const dated = cur === 'moves' || cur === 'sent';
+
+  function filtersHtml() {
+    let h = '';
+    if (dated) {
+      h += chipRow('period', PERIODS, R.period);
+      if (R.period === 'pick') {
+        const [f, to] = periodDates('pick', R.from, R.to);
+        h += `<div class="row2 no-print"><label>${t('From')}<input type="date" data-d="from" value="${f}"></label><label>${t('To')}<input type="date" data-d="to" value="${to}"></label></div>`;
+      }
+    }
+    if (cur === 'moves') h += chipRow('type', MOVE_TYPES_UI, R.type);
+    if (cur === 'moves' || cur === 'sent') h += chipRow('shop', [['', 'Both shops'], ...SETTINGS.shops.map((s) => [s, s])], R.shop);
+    if (cur === 'sent') h += chipRow('group', [['part', 'By part'], ['cat', 'By category'], ['bike', 'By bike / group']], R.group);
+    if (cur !== 'orders') h += catChips() + chipRow('cond', [['all', 'New & used'], ['new', 'New only'], ['used', 'Used only']], R.cond);
+    if (cur === 'stock') h += chipRow('showParts', [[false, 'Totals only'], [true, 'Show every part']], R.showParts);
+    if (cur === 'orders') h += chipRow('ostate', [['done', 'Received or closed'], ['all', 'All orders with deliveries']], R.ostate);
+    if (cur === 'moves') h += `<input type="search" class="no-print" data-q placeholder="${esc(t('Part: name, Part ID or SKU'))}" value="${esc(R.q)}" style="margin-bottom:12px">`;
+    return h;
+  }
+  fEl.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-r]'); if (!b) return;
+    const k = b.dataset.r, v = b.dataset.v;
+    R[k] = k === 'showParts' ? v === 'true' : v;
+    if (k === 'top') R.sub = '';
+    if (k === 'type' && v && v !== 'sent') R.shop = '';
+    draw();
+  });
+  fEl.addEventListener('change', (ev) => { if (ev.target.dataset.d) { R[ev.target.dataset.d] = ev.target.value; draw(); } });
+  let qt;
+  fEl.addEventListener('input', (ev) => { if (ev.target.hasAttribute('data-q')) { clearTimeout(qt); qt = setTimeout(() => { R.q = ev.target.value; show(); }, 250); } });
+
+  async function draw() {
+    fEl.innerHTML = filtersHtml();
+    await show();
+  }
+  async function show() {
+    let rep;
+    try {
+      if (dated) {
+        const [from, to] = periodDates(R.period, R.from, R.to);
+        if (movesKey !== from + to) { bEl.innerHTML = `<p class="note">${t('Loading…')}</p>`; moves = await api(`reports/moves?from=${from}&to=${to}`); movesKey = from + to; }
+        rep = cur === 'moves' ? repMoves(moves.rows, from, to) : repSent(moves.rows, from, to);
+        if (moves.more) rep.sub += ' · ' + t('Only the newest 20,000 movements are shown. Pick fewer dates.');
+      } else if (cur === 'stock') rep = repStock();
+      else { if (!orders) orders = await api('orders'); rep = repOrders(orders); }
+    } catch (e) { bEl.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+    const num = new Set(rep.num || []);
+    bEl.innerHTML = `<div class="rep-head"><div><h2 class="hist-h">${esc(rep.title)}</h2><p class="note">${esc(rep.sub)}</p></div>
+      <div class="actions no-print"><button type="button" class="btn-plain" data-act="csv">⬇ ${t('Download for Excel')}</button><button type="button" class="ybox small white" data-act="print">🖨 ${t('Print')}</button></div></div>
+      ${rep.summary ? `<div class="info rep-sum">${rep.summary}</div>` : ''}
+      <div class="rep-wrap"><table class="vt rep"><thead><tr>${rep.head.map((h, i) => `<th class="${num.has(i) ? 'num' : ''}">${esc(h)}</th>`).join('')}</tr></thead>
+      <tbody>${rep.rows.length ? rep.rows.map((r) => `<tr class="${r._cls || ''}">${r.map((c, i) => `<td class="${num.has(i) ? 'num' : ''}">${esc(c)}</td>`).join('')}</tr>`).join('')
+        : `<tr><td colspan="${rep.head.length}" class="note">${t('Nothing for these filters.')}</td></tr>`}</tbody>
+      ${rep.total ? `<tfoot><tr>${rep.total.map((c, i) => `<td class="${num.has(i) ? 'num' : ''}"><strong>${esc(c)}</strong></td>`).join('')}</tr></tfoot>` : ''}</table></div>`;
+    bEl.querySelector('[data-act=print]').onclick = () => window.print();
+    bEl.querySelector('[data-act=csv]').onclick = () => csvDownload(rep.file, rep.head, [...rep.rows, ...(rep.total ? [rep.total] : [])]);
+  }
+
+  const periodText = (from, to) => (from === to ? niceDate(from) : `${niceDate(from)} – ${niceDate(to)}`);
+  const filterText = () => [R.shop, R.top ? catPath(R.sub || R.top) : '', R.cond !== 'all' ? t(R.cond === 'used' ? 'Used only' : 'New only') : ''].filter(Boolean).join(' · ');
+
+  function repMoves(rows, from, to) {
+    const s = R.q.trim().toLowerCase();
+    const list = rows.filter((m) => (!R.type || m.type === R.type) && (!R.shop || m.shop === R.shop) && inCat(m.category_id) && condOk(m.used)
+      && (!s || [m.part_no, m.name, m.sku].some((x) => String(x || '').toLowerCase().includes(s))));
+    let inQ = 0, outQ = 0, inV = 0, outV = 0;
+    for (const m of list) { const v = m.qty * (m.cost_pence || 0); if (m.qty > 0) { inQ += m.qty; inV += v; } else { outQ += m.qty; outV += v; } }
+    const why = (m) => [m.shop, m.reason ? t(REASONS.find(([k]) => k === m.reason)?.[1] || m.reason) : '', m.note].filter(Boolean).join(' · ');
+    return {
+      title: t('Movements') + (R.type ? ' – ' + t(MOVE_TYPES_UI.find(([k]) => k === R.type)[1]) : ''),
+      sub: [periodText(from, to), filterText(), R.q ? `"${R.q}"` : ''].filter(Boolean).join(' · '),
+      file: `movements-${from}-to-${to}`,
+      summary: t('{n} movements · in {i} ({iv}) · out {o} ({ov}) · net {t}', { n: list.length, i: inQ, iv: money(inV), o: -outQ, ov: money(-outV), t: qtyCell(inQ + outQ) }),
+      head: [t('Date'), t('Type'), t('Part ID'), t('Name'), t('Version'), 'SKU', t('Qty'), t('Value at cost'), t('Details'), t('Who')],
+      num: [6, 7],
+      rows: list.map((m) => [niceDateTime(m.at), t(MOVE_NAME[m.type] || m.type), m.part_no, m.name, versionName(m), m.sku, qtyCell(m.qty), money(m.qty * (m.cost_pence || 0)), why(m), m.who || '']),
+      total: [t('Total'), '', '', '', '', '', qtyCell(inQ + outQ), money(inV + outV), '', ''],
+    };
+  }
+
+  function repSent(rows, from, to) {
+    const shops = R.shop ? [R.shop] : SETTINGS.shops;
+    const list = rows.filter((m) => m.type === 'sent' && shops.includes(m.shop) && inCat(m.category_id) && condOk(m.used));
+    const groups = new Map();
+    const keyOf = (m) => R.group === 'part' ? [m.variant_id, `${m.part_no} · ${m.name}${m.colour || m.used ? ' – ' + versionName(m) : ''}`, m.sku]
+      : R.group === 'cat' ? [m.category_id, catPath(m.category_id), ''] : [topOf(m.category_id), catById(topOf(m.category_id))?.name || t('No category'), ''];
+    for (const m of list) {
+      const [k, label, sku] = keyOf(m);
+      const g = groups.get(k) || { label, sku, q: {}, v: {} };
+      g.q[m.shop] = (g.q[m.shop] || 0) - m.qty; g.v[m.shop] = (g.v[m.shop] || 0) - m.qty * (m.cost_pence || 0);
+      groups.set(k, g);
+    }
+    const gs = [...groups.values()].sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+    const head = [R.group === 'part' ? t('Part') : R.group === 'cat' ? t('Category') : t('Bike / group'), ...(R.group === 'part' ? ['SKU'] : [])];
+    for (const s of shops) head.push(`${s} ${t('qty')}`, `${s} ${t('value')}`);
+    if (shops.length > 1) head.push(t('Total qty'), t('Total value'));
+    const off = R.group === 'part' ? 2 : 1;
+    const num = Array.from({ length: head.length - off }, (_, i) => i + off);
+    const sum = (g, f) => shops.reduce((a, s) => a + (g[f][s] || 0), 0);
+    const rowsOut = gs.map((g) => {
+      const r = [g.label, ...(R.group === 'part' ? [g.sku] : [])];
+      for (const s of shops) r.push(String(g.q[s] || 0), money(g.v[s] || 0));
+      if (shops.length > 1) r.push(String(sum(g, 'q')), money(sum(g, 'v')));
+      return r;
+    });
+    const tot = [t('Total'), ...(R.group === 'part' ? [''] : [])];
+    for (const s of shops) tot.push(String(gs.reduce((a, g) => a + (g.q[s] || 0), 0)), money(gs.reduce((a, g) => a + (g.v[s] || 0), 0)));
+    if (shops.length > 1) tot.push(String(gs.reduce((a, g) => a + sum(g, 'q'), 0)), money(gs.reduce((a, g) => a + sum(g, 'v'), 0)));
+    return { title: t('Sent to shops'), sub: [periodText(from, to), filterText()].filter(Boolean).join(' · '), file: `sent-to-shops-${from}-to-${to}`, head, num, rows: rowsOut, total: tot };
+  }
+
+  function repStock() {
+    const lines = [];
+    for (const p of PARTS) {
+      if (p.deleted || !inCat(p.category_id)) continue;
+      for (const v of liveVariants(p)) if (condOk(v.used)) lines.push({ p, v, cat: p.category_id, top: topOf(p.category_id), q: v.stock, val: v.stock * (costOf(p, v) || 0) });
+    }
+    const rows = []; let tq = 0, tv = 0;
+    const tops = mainCats(true).filter((m) => lines.some((l) => l.top === m.id));
+    for (const m of tops) {
+      const mine = lines.filter((l) => l.top === m.id);
+      const mq = mine.reduce((a, l) => a + l.q, 0), mv = mine.reduce((a, l) => a + l.val, 0);
+      tq += mq; tv += mv;
+      const r = [m.name, '', '', String(mq), money(mv)]; r._cls = 'rep-group'; rows.push(r);
+      const cats = [...new Set(mine.map((l) => l.cat))].sort((a, b) => catPath(a).localeCompare(catPath(b)));
+      for (const c of cats) {
+        const cl = mine.filter((l) => l.cat === c);
+        if (c !== m.id) { const cr = ['  › ' + catById(c).name, '', '', String(cl.reduce((a, l) => a + l.q, 0)), money(cl.reduce((a, l) => a + l.val, 0))]; cr._cls = 'rep-cat'; rows.push(cr); }
+        if (R.showParts) for (const l of cl) rows.push([`      ${l.p.part_no} · ${l.p.name}${l.v.colour || l.v.used ? ' – ' + versionName(l.v) : ''}`, l.v.sku, money(costOf(l.p, l.v)), String(l.q), money(l.val)]);
+      }
+    }
+    return { title: t('Stock on hand'), sub: [t('Now ({d})', { d: niceDateTime(new Date().toISOString()) }), filterText()].filter(Boolean).join(' · '), file: `stock-on-hand-${ymd(new Date())}`,
+      head: [t('Bike / group › category / part'), 'SKU', t('Cost each'), t('Qty'), t('Value at cost')], num: [2, 3, 4], rows, total: [t('Total'), '', '', String(tq), money(tv)] };
+  }
+
+  function repOrders(list) {
+    const rows = []; let to = 0, tr = 0;
+    for (const o of list) {
+      if (o.deleted || !o.deliveries.length) continue;
+      if (R.ostate === 'done' && !['received', 'closed'].includes(o.status)) continue;
+      for (const l of o.lines) {
+        if (l.received === l.qty) continue;
+        to += l.qty; tr += l.received;
+        rows.push([ordNo(o.order_no), niceDate(o.ordered_on), `${l.part_no} · ${l.name}${l.colour || l.used ? ' – ' + versionName(l) : ''}`, l.sku, String(l.qty), String(l.received), qtyCell(l.received - l.qty), t(ORDER_STATUS[o.status][0])]);
+      }
+    }
+    return { title: t('Order differences'), sub: t('Lines where what arrived is different from what was ordered'), file: `order-differences-${ymd(new Date())}`,
+      head: [t('Order'), t('Order date'), t('Part'), 'SKU', t('Ordered'), t('Received'), t('Difference'), t('Status')], num: [4, 5, 6], rows,
+      total: [t('Total'), '', '', '', String(to), String(tr), qtyCell(tr - to), ''] };
+  }
+  draw();
+}
+
 // ===================== CATEGORIES =====================
 async function pageCategories() {
   app.innerHTML = `
@@ -1427,6 +1630,7 @@ function route() {
   else if (page === 'orders') pageOrders();
   else if (page === 'send') pageSend();
   else if (page === 'counts') pageCounts(sub);
+  else if (page === 'reports') pageReports(sub);
   else if (page === 'settings') pageSettings(sub);
   else pageMenu();
   window.scrollTo(0, 0);
