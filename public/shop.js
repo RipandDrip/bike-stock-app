@@ -117,7 +117,7 @@ function render() {
 function tabs() {
   return `<div class="tabs" role="tablist">
     <button class="tab" role="tab" aria-selected="${STATE.view === 'parts'}" data-view="parts">${t('Parts')}</button>
-    <button class="tab" role="tab" aria-selected="${STATE.view === 'basket'}" data-view="basket">${t('Basket')}${basketCount() ? ` <span class="badge">${basketCount()}</span>` : ''}</button>
+    <button class="tab" role="tab" aria-selected="${STATE.view === 'basket'}" data-view="basket">${t('Basket')}${basketCount() ? ` <span class="nbadge">${basketCount()}</span>` : ''}</button>
     <button class="tab" role="tab" aria-selected="${STATE.view === 'mine'}" data-view="mine">${t('My requests')}</button></div>`;
 }
 function wireTabs() {
@@ -136,7 +136,7 @@ function drawBar() {
   }
   bar.querySelector('span').textContent = t('Basket: {n} parts, {u} items', { n, u: units });
   const tb = app.querySelector('[data-view="basket"]');
-  if (tb) tb.innerHTML = t('Basket') + (n ? ` <span class="badge">${n}</span>` : '');
+  if (tb) tb.innerHTML = t('Basket') + (n ? ` <span class="nbadge">${n}</span>` : '');
 }
 function stockText(n) { return n > 0 ? t('{n} in stock', { n }) : t('Out of stock'); }
 function showParts() {

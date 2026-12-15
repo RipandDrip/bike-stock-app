@@ -183,7 +183,7 @@ async function pageParts() {
       const neg = vs.some((v) => v.stock < 0);
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
-          <div class="title">${esc(p.part_no)} · ${esc(p.name)}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="badge">${t('Below zero')}</span>` : ''}</div>
+          <div class="title">${esc(p.part_no)} · ${esc(p.name)}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
           <div class="sub">${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.filter((v) => !v.used).length > 1 ? ' · ' + t('{n} colours', { n: vs.filter((v) => !v.used).length }) : ''}</div>
         </div></div>
         <div class="details" hidden></div></li>`;
@@ -757,7 +757,7 @@ async function pageOrders(openId) {
       const diff = o.received - o.ordered;
       return `<li class="card" data-id="${o.id}">
         <div class="head" tabindex="0" role="button" aria-expanded="false"><div>
-          <div class="title">${ordNo(o.order_no)} · ${esc(niceDate(o.ordered_on))}<span class="badge ${cls}">${esc(t(st))}</span>${o.status === 'received' && diff ? `<span class="badge">${t('Difference')}</span>` : ''}</div>
+          <div class="title">${ordNo(o.order_no)} · ${esc(niceDate(o.ordered_on))}<span class="badge ${cls}">${esc(t(st))}</span>${o.status === 'received' && diff ? `<span class="nbadge">${t('Difference')}</span>` : ''}</div>
           <div class="sub">${t('{l} lines · {o} ordered · {r} received · {d} still due', { l: o.lines.length, o: o.ordered, r: o.received, d: o.due })}${o.note ? ' · ' + esc(o.note) : ''}</div>
         </div></div><div class="details" hidden></div></li>`;
     }).join('') : `<li class="empty">${t('No orders here.')}</li>`;
@@ -896,7 +896,7 @@ function printOrder(o) {
 async function pageSend(tab) {
   const cur = tab === 'requests' ? 'requests' : 'send';
   const nNew = BADGE.n;
-  app.innerHTML = `<h1>${t('Send to shop')}</h1>${tabsHtml('send', [['send', t('Send to shop')], ['requests', t('Shop requests') + (nNew ? ` <span class="badge">${nNew}</span>` : '')]], cur)}<div id="send-body"></div>`;
+  app.innerHTML = `<h1>${t('Send to shop')}</h1>${tabsHtml('send', [['send', t('Send to shop')], ['requests', t('Shop requests') + (nNew ? ` <span class="nbadge">${nNew}</span>` : '')]], cur)}<div id="send-body"></div>`;
   const el = document.getElementById('send-body');
   if (cur === 'requests') return pageRequests(el);
   el.innerHTML = `<div id="form"><p class="note">${t('Loading…')}</p></div>
@@ -1065,9 +1065,9 @@ async function refreshBadge() {
   try { BADGE.n = (await api('requests/summary')).new || 0; } catch (e) { return; }
   const a = nav.querySelector('a[data-page="send"]');
   a.textContent = t(a.dataset.label);
-  if (BADGE.n) a.insertAdjacentHTML('beforeend', ` <span class="badge">${BADGE.n}</span>`);
+  if (BADGE.n) a.insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.n}</span>`);
   const tile = document.querySelector('.menu-grid a[href="#/send"] b');
-  if (tile) tile.innerHTML = esc(t('Send to shop')) + (BADGE.n ? ` <span class="badge">${BADGE.n}</span>` : '');
+  if (tile) tile.innerHTML = esc(t('Send to shop')) + (BADGE.n ? ` <span class="nbadge">${BADGE.n}</span>` : '');
   if (navigator.setAppBadge) (BADGE.n ? navigator.setAppBadge(BADGE.n) : navigator.clearAppBadge()).catch(() => {});
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshBadge(); });
@@ -1802,7 +1802,7 @@ function showLang() {
   langBtn.textContent = LANG === 'pt' ? 'EN' : 'PT-BR';
   langBtn.title = LANG === 'pt' ? 'Switch to English' : 'Mudar para português';
   nav.querySelectorAll('a[data-page]').forEach((a) => { a.textContent = t(a.dataset.label); });
-  if (typeof BADGE !== 'undefined' && BADGE.n) nav.querySelector('a[data-page="send"]').insertAdjacentHTML('beforeend', ` <span class="badge">${BADGE.n}</span>`);
+  if (typeof BADGE !== 'undefined' && BADGE.n) nav.querySelector('a[data-page="send"]').insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.n}</span>`);
 }
 langBtn.addEventListener('click', () => {
   LANG = LANG === 'pt' ? 'en' : 'pt';

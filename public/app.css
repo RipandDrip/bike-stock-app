@@ -965,7 +965,7 @@ table.rep tfoot td { border-top: 2px solid var(--ink); }
 }
 
 /* ---------- stage 7: shop requests ---------- */
-.badge { display: inline-block; min-width: 1.5em; padding: 0 .4em; margin-left: .2em; border-radius: 999px; background: #c0271d; color: #fff;
+.nbadge { display: inline-block; min-width: 1.5em; padding: 0 .4em; margin-left: .2em; border-radius: 999px; background: #c0271d; color: #fff;
   font: 700 12px/1.5em 'DM Sans', sans-serif; text-align: center; vertical-align: middle; font-style: normal; text-transform: none; }
 .ok-t { color: #2e8540; font-weight: 700; }
 :root[data-theme="dark"] .ok-t { color: #7fd18b; }
