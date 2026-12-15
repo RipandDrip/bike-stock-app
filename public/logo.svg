@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <g transform="rotate(-4 100 100)">
+    <rect x="22" y="52" width="164" height="104" fill="#1c0f08"/>
+    <rect x="14" y="44" width="164" height="104" fill="#f4c24d" stroke="#1c0f08" stroke-width="6"/>
+    <text x="96" y="88" text-anchor="middle" font-family="Archivo, 'Arial Black', Impact, sans-serif" font-style="italic" font-weight="900" font-size="21" textLength="140" lengthAdjust="spacingAndGlyphs" fill="#1c0f08">WAREHOUSE</text>
+    <text x="96" y="130" text-anchor="middle" font-family="Archivo, 'Arial Black', Impact, sans-serif" font-style="italic" font-weight="900" font-size="40" textLength="128" lengthAdjust="spacingAndGlyphs" fill="#1c0f08">STOCK</text>
+  </g>
+</svg>

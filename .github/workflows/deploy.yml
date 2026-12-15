@@ -1,0 +1,20 @@
+# Publishes the app to Cloudflare every time the main branch changes.
+# Uses two secrets saved in GitHub (Settings → Secrets and variables → Actions):
+#   CLOUDFLARE_API_TOKEN  – the key made in the stock app's own Cloudflare account
+#   CLOUDFLARE_ACCOUNT_ID – that account's ID
+name: Publish to Cloudflare
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy

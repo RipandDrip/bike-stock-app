@@ -1,0 +1,21 @@
+{
+  // Warehouse stock app – Cloudflare Worker + D1 database + the app's pages (public/)
+  // Lives in its own Cloudflare account. No links to any other app.
+  "name": "bike-stock-app",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-11-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bike-stock-db",
+      // D1 database created in the Cloudflare dashboard
+      "database_id": "d556741f-2a9a-45d5-b2e0-8bb6526c5c82"
+    }
+  ]
+}

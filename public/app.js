@@ -1,0 +1,854 @@
+// Warehouse stock app – front end (one page, pages switched by the #/ address)
+'use strict';
+
+const app = document.getElementById('app');
+
+// ---------- language (English / Português do Brasil), remembered on this device ----------
+let LANG = (() => { try { return localStorage.getItem('stock-lang') === 'pt' ? 'pt' : 'en'; } catch (e) { return 'en'; } })();
+// t('Text {n}', { n: 3 }) – the English text is the key; PT holds the Brazilian Portuguese (see i18n.js)
+function t(s, vars) {
+  let out = s;
+  if (LANG === 'pt') {
+    if (PT[s]) out = PT[s];
+    else for (const [re, fn] of PT_PATTERNS) { const m = s.match(re); if (m) { out = fn(...m.slice(1)); break; } }
+  }
+  if (vars) out = out.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
+  return out;
+}
+const LOCALE = () => (LANG === 'pt' ? 'pt-BR' : 'en-GB');
+
+// ---------- helpers ----------
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+const money = (p) => (p === null || p === undefined ? '–' : '£' + (Number(p) / 100).toFixed(2));
+// "1.2" or "1.20" -> 120 pence; '' -> null; bad input -> undefined
+function toPence(v) {
+  v = String(v ?? '').trim().replace(/^£/, '').replace(',', '.');
+  if (v === '') return null;
+  if (!/^\d{1,6}(\.\d{1,2})?$/.test(v)) return undefined;
+  return Math.round(parseFloat(v) * 100);
+}
+const penceIn = (p) => (p === null || p === undefined ? '' : (p / 100).toFixed(2));
+function niceDateTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleDateString(LOCALE(), { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + d.toLocaleTimeString(LOCALE(), { hour: '2-digit', minute: '2-digit' });
+}
+// Phones: don't jump into the first box when a form opens (the keyboard covers the form). PCs: do.
+function deskFocus(el) { if (el && matchMedia('(hover: hover) and (pointer: fine)').matches) el.focus(); }
+// Suggested SKU: Part ID, colour, -U for used (the server makes the same suggestion)
+function skuFor(no, colour, used) {
+  const c = String(colour || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return [no, c, used ? 'U' : ''].filter(Boolean).join('-');
+}
+
+class ApiError extends Error { constructor(msg, status, data) { super(msg); this.status = status; this.data = data; } }
+async function api(path, options = {}) {
+  const res = await fetch('api/' + path, {
+    ...options,
+    headers: { 'content-type': 'application/json', 'x-stock-app': '1' },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('auth/')) { ME = null; showLogin(t('Please sign in again')); }
+    throw new ApiError(t(data.error || 'Something went wrong'), res.status, data);
+  }
+  return data;
+}
+
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), 3500);
+}
+
+// ---------- shared data (loaded once, refreshed after changes) ----------
+let ME = null;
+let CATS = [];   // all categories, archived too
+let PARTS = [];  // all parts, archived too, with variants and stock
+let SETTINGS = { shops: ['Shop 1', 'Shop 2'] };
+async function loadCats() { CATS = await api('categories'); return CATS; }
+async function loadParts() { PARTS = await api('parts'); return PARTS; }
+const catById = (id) => CATS.find((c) => c.id === id);
+const mainCats = (all = false) => CATS.filter((c) => !c.parent_id && (all || !c.deleted));
+const subCats = (pid, all = false) => CATS.filter((c) => c.parent_id === pid && (all || !c.deleted));
+function catPath(id) {
+  const c = catById(id);
+  if (!c) return t('No category');
+  const p = c.parent_id ? catById(c.parent_id) : null;
+  return p ? `${p.name} › ${c.name}` : c.name;
+}
+const topOf = (id) => { const c = catById(id); return c ? (c.parent_id || c.id) : null; };
+const rangeText = (c) => (c.range_from !== null && c.range_from !== undefined ? `${c.range_from}–${c.range_to}` : '');
+const liveVariants = (p) => p.variants.filter((v) => !v.deleted);
+const versionName = (v) => [v.colour || (v.used ? '' : t('No colour')), v.used ? t('Used') : ''].filter(Boolean).join(' · ');
+const costOf = (p, v) => (v.cost_pence ?? p.cost_pence);
+
+// Category picker: main categories, with their sub-categories underneath
+function catOptions(selected) {
+  return mainCats().map((m) => {
+    const subs = subCats(m.id);
+    return `<option value="${m.id}" ${m.id === selected ? 'selected' : ''}>${esc(m.name)}${rangeText(m) ? ` (${rangeText(m)})` : ''}</option>`
+      + subs.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>&nbsp;&nbsp;› ${esc(s.name)}${rangeText(s) ? ` (${rangeText(s)})` : ''}</option>`).join('');
+  }).join('');
+}
+
+// ---------- pages ----------
+function pageMenu() {
+  app.innerHTML = `
+    <h1>${t('Menu')}</h1>
+    <nav class="menu-grid">
+      <a class="ybox" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small></a>
+      <a class="ybox" href="#/categories"><b>${t('Categories')}</b><small>${t('Bikes, groups & number ranges')}</small></a>
+      <a class="ybox" href="#/settings"><b>${t('Settings')}</b><small>${t('Shops, backups, history')}</small></a>
+    </nav>
+    <p class="note" style="margin-top:28px">${t('Coming next: orders and deliveries, sending to shops, stock counts and reports.')}</p>`;
+}
+
+// ===================== PARTS =====================
+const F = { q: '', top: '', sub: '', cond: 'all', arch: false };
+
+async function pageParts() {
+  app.innerHTML = `
+    <div class="page-head"><h1>${t('Parts')}</h1><button class="ybox small" id="add" type="button">+ ${t('New part')}</button></div>
+    <input id="q" type="search" placeholder="${esc(t('Search: name, order name, Part ID or SKU'))}" value="${esc(F.q)}" style="margin-bottom:14px">
+    <div id="filters"></div>
+    <div id="form"></div>
+    <div id="totals" class="note" style="margin-bottom:8px"></div>
+    <ul class="list" id="list"><li class="empty">${t('Loading…')}</li></ul>`;
+  const listEl = document.getElementById('list');
+  const formEl = document.getElementById('form');
+  try { await Promise.all([loadCats(), loadParts()]); } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; return; }
+  if (!mainCats().length) {
+    listEl.innerHTML = `<li class="empty">${t('Start by adding your categories.')} <a href="#/categories">${t('Go to Categories')}</a></li>`;
+    document.getElementById('add').hidden = true;
+    return;
+  }
+  document.getElementById('add').onclick = () => openPartForm(formEl, null, async () => { await loadParts(); render(); });
+  const q = document.getElementById('q');
+  q.addEventListener('input', () => { F.q = q.value; render(); });
+
+  function filtersHtml() {
+    const chip = (key, val, label) => `<button type="button" class="chip" data-f="${key}" data-v="${esc(val)}" aria-pressed="${F[key] === val}">${esc(label)}</button>`;
+    const subs = F.top ? subCats(F.top) : [];
+    return `<div class="chips">${chip('top', '', t('All'))}${mainCats().map((c) => chip('top', c.id, c.name)).join('')}</div>
+      ${subs.length ? `<div class="chips">${chip('sub', '', t('All in {x}', { x: catById(F.top).name }))}${subs.map((c) => chip('sub', c.id, c.name)).join('')}</div>` : ''}
+      <div class="chips">${chip('cond', 'all', t('New & used'))}${chip('cond', 'new', t('New only'))}${chip('cond', 'used', t('Used only'))}
+        <button type="button" class="chip" data-f="arch" aria-pressed="${F.arch}">${t('Archived')}</button></div>`;
+  }
+  document.getElementById('filters').onclick = (ev) => {
+    const b = ev.target.closest('[data-f]');
+    if (!b) return;
+    if (b.dataset.f === 'arch') F.arch = !F.arch;
+    else { F[b.dataset.f] = b.dataset.v; if (b.dataset.f === 'top') F.sub = ''; }
+    render();
+  };
+
+  function matches(p) {
+    if (!!p.deleted !== F.arch) return false;
+    if (F.top && topOf(p.category_id) !== F.top) return false;
+    if (F.sub && p.category_id !== F.sub) return false;
+    const vs = liveVariants(p);
+    if (F.cond === 'used' && !vs.some((v) => v.used)) return false;
+    const s = F.q.trim().toLowerCase();
+    if (s && ![p.part_no, p.name, p.order_name, ...vs.map((v) => v.sku), ...vs.map((v) => v.colour)].some((x) => String(x || '').toLowerCase().includes(s))) return false;
+    return true;
+  }
+  const shownVariants = (p) => liveVariants(p).filter((v) => F.cond === 'all' || (F.cond === 'used' ? v.used : !v.used));
+
+  function render() {
+    document.getElementById('filters').innerHTML = filtersHtml();
+    const rows = PARTS.filter(matches);
+    let units = 0, value = 0;
+    for (const p of rows) for (const v of shownVariants(p)) { units += v.stock; value += v.stock * (costOf(p, v) || 0); }
+    document.getElementById('totals').textContent = t('{n} parts · {u} in stock · {v} at cost', { n: rows.length, u: units, v: money(value) });
+    listEl.innerHTML = rows.length ? rows.map((p) => {
+      const vs = shownVariants(p);
+      const newQ = vs.filter((v) => !v.used).reduce((a, v) => a + v.stock, 0);
+      const usedQ = vs.filter((v) => v.used).reduce((a, v) => a + v.stock, 0);
+      const hasUsed = vs.some((v) => v.used);
+      const stockTxt = F.cond === 'used' ? t('Used: {n}', { n: usedQ }) : hasUsed ? t('Stock: {n} new · {u} used', { n: newQ, u: usedQ }) : t('Stock: {n}', { n: newQ });
+      const thumb = p.photo_id ? `<img class="thumb" src="api/photos/${esc(p.photo_id)}?size=thumb" alt="" loading="lazy">` : '<div class="thumb none"></div>';
+      const neg = vs.some((v) => v.stock < 0);
+      return `<li class="card" data-id="${p.id}">
+        <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
+          <div class="title">${esc(p.part_no)} · ${esc(p.name)}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="badge">${t('Below zero')}</span>` : ''}</div>
+          <div class="sub">${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.filter((v) => !v.used).length > 1 ? ' · ' + t('{n} colours', { n: vs.filter((v) => !v.used).length }) : ''}</div>
+        </div></div>
+        <div class="details" hidden></div></li>`;
+    }).join('') : `<li class="empty">${t('No parts match.')}</li>`;
+  }
+  render();
+
+  listEl.addEventListener('click', (ev) => {
+    const head = ev.target.closest('.head');
+    if (!head) return;
+    toggleCard(head.closest('.card'));
+  });
+  listEl.addEventListener('keydown', (ev) => {
+    if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList.contains('head')) { ev.preventDefault(); toggleCard(ev.target.closest('.card')); }
+  });
+  function toggleCard(card) {
+    const det = card.querySelector('.details');
+    const head = card.querySelector('.head');
+    const open = det.hidden;
+    det.hidden = !open;
+    head.setAttribute('aria-expanded', String(open));
+    if (open) partDetails(det, PARTS.find((p) => p.id === card.dataset.id), async () => { await loadParts(); render(); reopen(card.dataset.id); }, formEl, render);
+  }
+  function reopen(id) {
+    const card = listEl.querySelector(`.card[data-id="${id}"]`);
+    if (card) toggleCard(card);
+  }
+}
+
+function partDetails(el, p, refresh, formEl, render) {
+  const vs = p.variants.filter((v) => !v.deleted);
+  el.innerHTML = `
+    <dl class="det">
+      <dt>${t('Part ID')}</dt><dd>${esc(p.part_no)}</dd>
+      ${p.order_name ? `<dt>${t('Order name')}</dt><dd>${esc(p.order_name)}</dd>` : ''}
+      <dt>${t('Category')}</dt><dd>${esc(catPath(p.category_id))}</dd>
+      <dt>${t('Cost price')}</dt><dd>${money(p.cost_pence)}</dd>
+      <dt>${t('Sell price')}</dt><dd>${money(p.sell_pence)}</dd>
+      ${p.notes ? `<dt>${t('Notes')}</dt><dd>${esc(p.notes)}</dd>` : ''}
+    </dl>
+    <table class="vt"><thead><tr><th>${t('Version')}</th><th>SKU</th><th class="num">${t('Stock')}</th><th class="num">${t('Cost')}</th></tr></thead>
+      <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}</td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td></tr>`).join('')}</tbody></table>
+    ${p.photo_count ? '<div class="det-photos"></div>' : ''}
+    <div class="actions">
+      ${p.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button>` : `
+      <button type="button" class="ybox small white" data-act="edit">${t('Edit')}</button>
+      <button type="button" class="ybox small" data-act="used">+ ${t('Add used stock')}</button>
+      <button type="button" class="ybox small" data-act="adjust">± ${t('Adjust stock')}</button>`}
+      <button type="button" class="btn-plain" data-act="hist">🕘 ${t('History')}</button>
+    </div>
+    <div class="sub-form"></div>`;
+  if (p.photo_count) {
+    api(`parts/${p.id}/photos`).then((ids) => {
+      el.querySelector('.det-photos').innerHTML = ids.map((id) => `<a href="api/photos/${id}" target="_blank" rel="noopener"><img src="api/photos/${id}?size=thumb" alt="" loading="lazy"></a>`).join('');
+    }).catch(() => {});
+  }
+  const sub = el.querySelector('.sub-form');
+  el.onclick = async (ev) => {
+    const act = ev.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    if (act === 'edit') { openPartForm(formEl, p, async () => { await loadParts(); render(); }); return; }
+    if (act === 'used') return usedForm(sub, p, refresh);
+    if (act === 'adjust') return adjustForm(sub, p, refresh);
+    if (act === 'hist') return partHistory(sub, p);
+    if (act === 'restore') {
+      try { await api(`parts/${p.id}/restore`, { method: 'POST', body: {} }); toast(t('Restored')); await refresh(); } catch (e) { toast(e.message); }
+    }
+  };
+}
+
+// Add used stock: makes the Used version the first time (SKU ending -U), then just adds stock
+function usedForm(el, p, done) {
+  const news = liveVariants(p).filter((v) => !v.used);
+  const usedOf = (colour) => liveVariants(p).find((v) => v.used && (v.colour || '').toLowerCase() === (colour || '').toLowerCase());
+  el.innerHTML = `<form class="panel" novalidate>
+    <h2>${t('Add used stock')}</h2>
+    ${news.length > 1 || news[0]?.colour ? `<label>${t('Colour')}<select name="colour">${news.map((v) => `<option value="${esc(v.colour || '')}">${esc(v.colour || t('No colour'))}</option>`).join('')}</select></label>` : ''}
+    <p class="note" data-info></p>
+    <div class="row2">
+      <label>${t('How many')}<input name="qty" type="number" inputmode="numeric" min="1" step="1"></label>
+      <label>${t('Cost per unit (£)')}<input name="cost" type="text" inputmode="decimal" placeholder="0.00"></label>
+    </div>
+    <label>${t('Note (optional)')}<input name="note" type="text" maxlength="500" placeholder="${esc(t('e.g. from a stripped bike'))}"></label>
+    <div class="actions"><button type="submit" class="ybox small">${t('Add')}</button><button type="button" class="btn-plain" data-act="x">${t('Cancel')}</button></div>
+  </form>`;
+  const f = el.querySelector('form');
+  const info = () => {
+    const colour = f.elements.colour ? f.elements.colour.value : (news[0]?.colour || '');
+    const u = usedOf(colour);
+    f.querySelector('[data-info]').textContent = u
+      ? t('Used version {s}: {n} in stock now.', { s: u.sku, n: u.stock })
+      : t('First used stock for this one: a Used version with SKU {s} will be made.', { s: skuFor(p.part_no, colour, true) });
+    f.elements.cost.value = penceIn(u ? costOf(p, u) : null);
+  };
+  info();
+  f.elements.colour?.addEventListener('change', info);
+  deskFocus(f.elements.qty);
+  f.querySelector('[data-act=x]').onclick = (ev) => { ev.stopPropagation(); el.innerHTML = ''; };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const cost = toPence(f.elements.cost.value);
+    if (cost === undefined) return toast(t('Cost price looks wrong'));
+    try {
+      const r = await api('moves', { method: 'POST', body: { type: 'used_in', part_id: p.id, colour: f.elements.colour ? f.elements.colour.value : (news[0]?.colour || null),
+        qty: Number(f.elements.qty.value), cost_pence: cost, note: f.elements.note.value } });
+      toast(t('Added. {s} now has {n}', { s: r.sku, n: r.stock }));
+      await done();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+const REASONS = [['damaged', 'Damaged'], ['lost', 'Lost'], ['found', 'Found'], ['miscounted', 'Miscounted'], ['other', 'Other']];
+function adjustForm(el, p, done) {
+  const vs = liveVariants(p);
+  el.innerHTML = `<form class="panel" novalidate>
+    <h2>${t('Adjust stock')}</h2>
+    ${vs.length > 1 ? `<label>${t('Version')}<select name="variant">${vs.map((v) => `<option value="${v.id}">${esc(versionName(v))} – ${esc(v.sku)} (${v.stock})</option>`).join('')}</select></label>` : `<p class="note">${esc(vs[0].sku)}: ${t('{n} in stock now', { n: vs[0].stock })}</p>`}
+    <div class="toggles" data-dir><button type="button" class="tgl" data-d="1" aria-pressed="false">+ ${t('Add')}</button><button type="button" class="tgl" data-d="-1" aria-pressed="true">− ${t('Remove')}</button></div>
+    <label>${t('How many')}<input name="qty" type="number" inputmode="numeric" min="1" step="1"></label>
+    <div class="toggles" data-reasons>${REASONS.map(([k, l]) => `<button type="button" class="tgl" data-r="${k}" aria-pressed="false">${t(l)}</button>`).join('')}</div>
+    <label>${t('Note')}<input name="note" type="text" maxlength="500"></label>
+    <div data-warn></div>
+    <div class="actions"><button type="submit" class="ybox small">${t('Save')}</button><button type="button" class="btn-plain" data-act="x">${t('Cancel')}</button></div>
+  </form>`;
+  const f = el.querySelector('form');
+  let dir = -1, reason = '';
+  f.querySelector('[data-dir]').onclick = (ev) => {
+    const b = ev.target.closest('[data-d]'); if (!b) return;
+    dir = Number(b.dataset.d);
+    f.querySelectorAll('[data-d]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  };
+  f.querySelector('[data-reasons]').onclick = (ev) => {
+    const b = ev.target.closest('[data-r]'); if (!b) return;
+    reason = b.dataset.r;
+    f.querySelectorAll('[data-r]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  };
+  f.querySelector('[data-act=x]').onclick = (ev) => { ev.stopPropagation(); el.innerHTML = ''; };
+  deskFocus(f.elements.qty);
+  async function send(confirm) {
+    const body = { type: 'adjust', variant_id: f.elements.variant ? f.elements.variant.value : vs[0].id, qty: dir * Number(f.elements.qty.value), reason, note: f.elements.note.value, confirm };
+    try {
+      const r = await api('moves', { method: 'POST', body });
+      toast(t('Saved. Stock is now {n}', { n: r.stock }));
+      await done();
+    } catch (e) {
+      if (e.status === 409) {
+        const w = f.querySelector('[data-warn]');
+        w.innerHTML = `<p class="check bad">${t('Stock is {s}. This would make it {a}. Are you sure?', { s: e.data.stock, a: e.data.after })}</p>
+          <div class="actions"><button type="button" class="ybox small" data-act="yes">${t('Yes, save anyway')}</button></div>`;
+        w.querySelector('[data-act=yes]').onclick = (x) => { x.stopPropagation(); send(true); };
+      } else toast(e.message);
+    }
+  }
+  f.onsubmit = (ev) => { ev.preventDefault(); send(false); };
+}
+
+const MOVE_NAME = { opening: 'Opening stock', received: 'Received', sent: 'Sent to shop', adjust: 'Adjustment', count: 'Count', used_in: 'Used stock added' };
+async function partHistory(el, p) {
+  el.innerHTML = `<p class="note">${t('Loading…')}</p>`;
+  try {
+    const [moves, log] = await Promise.all([api(`parts/${p.id}/moves`), api(`changelog?record=${p.id}`)]);
+    el.innerHTML = `<div class="panel"><h2>🕘 ${t('History')}</h2>
+      <h3 class="hist-h">${t('Stock movements')}</h3>
+      ${moves.length ? `<ul class="hist-list">${moves.map((m) => `<li><strong class="${m.qty < 0 ? 'neg' : ''}">${m.qty > 0 ? '+' : ''}${m.qty}</strong> · ${esc(t(MOVE_NAME[m.type] || m.type))}${m.reason ? ' (' + esc(t(REASONS.find(([k]) => k === m.reason)?.[1] || m.reason)) + ')' : ''}
+        · ${esc(m.sku)}<br><small>${esc(niceDateTime(m.at))} · ${esc(m.who || '')}${m.note ? ' · ' + esc(m.note) : ''}</small></li>`).join('')}</ul>` : `<p class="note">${t('No movements yet.')}</p>`}
+      <h3 class="hist-h">${t('Changes')}</h3>
+      ${log.rows.length ? `<ul class="hist-list">${log.rows.map((r) => `<li>${esc(logText(r))}<br><small>${esc(niceDateTime(r.at))} · ${esc(r.who || '')}</small></li>`).join('')}</ul>` : `<p class="note">${t('No changes yet.')}</p>`}
+      <div class="actions"><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div></div>`;
+    el.querySelector('[data-act=x]').onclick = (ev) => { ev.stopPropagation(); el.innerHTML = ''; };
+  } catch (e) { el.innerHTML = `<p class="note">${esc(e.message)}</p>`; }
+}
+
+// One readable line for a change-log entry
+const LOG_TABLE = { parts: 'Part', variants: 'Version', categories: 'Category', photos: 'Photo', moves: 'Stock', settings: 'Settings', users: 'Account', backup: 'Backup' };
+const FIELD_NAME = { part_no: 'Part ID', name: 'Name', order_name: 'Order name', category_id: 'Category', cost_pence: 'Cost price', sell_pence: 'Sell price',
+  notes: 'Notes', colour: 'Colour', sku: 'SKU', range_from: 'Range from', range_to: 'Range to', shops: 'Shops' };
+function logVal(k, v) {
+  if (v === null || v === undefined || v === '') return '–';
+  if (k.endsWith('_pence')) return money(v);
+  if (k === 'category_id') return catPath(v);
+  if (Array.isArray(v)) return v.join(', ');
+  return String(v);
+}
+function logText(r) {
+  const d = r.data || {};
+  const thing = t(LOG_TABLE[r.table_name] || r.table_name || '');
+  if (r.action === 'edit') {
+    const ch = Object.entries(d).filter(([k, v]) => v && typeof v === 'object' && 'from' in v);
+    return `${thing}: ` + (ch.length ? ch.map(([k, v]) => `${t(FIELD_NAME[k] || k)} ${logVal(k, v.from)} → ${logVal(k, v.to)}`).join('; ') : t('changed'));
+  }
+  const bits = [d.part_no, d.name, d.sku, d.qty !== undefined ? (d.qty > 0 ? '+' : '') + d.qty : null, d.reason ? t(REASONS.find(([k]) => k === d.reason)?.[1] || d.reason) : null].filter((x) => x !== null && x !== undefined);
+  return `${thing}: ${t(r.action)}${bits.length ? ' – ' + bits.join(' · ') : ''}`;
+}
+
+// New / edit part. Versions = the part's colours (each has its own SKU and stock).
+function openPartForm(formEl, p, done) {
+  const isNew = !p;
+  const vs = isNew ? [] : liveVariants(p);
+  const row = (v = {}) => `<div class="vrow" data-vid="${v.id || ''}" data-used="${v.used ? 1 : 0}">
+      <input name="v_colour" type="text" maxlength="60" placeholder="${esc(v.used ? t('Used') : t('Colour (blank = no colour)'))}" value="${esc(v.colour || '')}" aria-label="${esc(t('Colour'))}">
+      <input name="v_sku" type="text" maxlength="60" placeholder="SKU" value="${esc(v.sku || '')}" aria-label="SKU">
+      ${isNew ? `<input name="v_qty" type="number" inputmode="numeric" min="0" step="1" placeholder="${esc(t('Qty'))}" aria-label="${esc(t('Starting quantity'))}">`
+        : v.used ? `<input name="v_cost" type="text" inputmode="decimal" placeholder="£" value="${penceIn(v.cost_pence)}" aria-label="${esc(t('Cost price'))}">` : '<span></span>'}
+      <button type="button" class="x" data-act="v-del" aria-label="${esc(t('Remove'))}">×</button>
+    </div>`;
+  formEl.innerHTML = `<form class="panel" novalidate>
+      <h2>${isNew ? t('New part') : t('Edit part')}</h2>
+      <label>${t('Category')} *<select name="category_id"><option value="">${t('Choose…')}</option>${catOptions(p?.category_id)}</select></label>
+      <div class="row2">
+        <label>${t('Part ID')} *<input name="part_no" type="text" inputmode="numeric" maxlength="6" value="${esc(p?.part_no || '')}"></label>
+        <div data-next class="note" style="align-self:end;padding-bottom:12px"></div>
+      </div>
+      <label>${t('Name')} *<input name="name" type="text" maxlength="200" value="${esc(p?.name || '')}"></label>
+      <label>${t('Order name (the factory\'s name)')}<input name="order_name" type="text" maxlength="200" value="${esc(p?.order_name || '')}"></label>
+      <div class="row2">
+        <label>${t('Cost price (£)')}<input name="cost" type="text" inputmode="decimal" placeholder="0.00" value="${penceIn(p?.cost_pence)}"></label>
+        <label>${t('Sell price (£)')}<input name="sell" type="text" inputmode="decimal" placeholder="0.00" value="${penceIn(p?.sell_pence)}"></label>
+      </div>
+      <label>${t('Notes')}<textarea name="notes" rows="2" maxlength="2000">${esc(p?.notes || '')}</textarea></label>
+      <fieldset class="box"><legend>${t('Colours and SKUs')}</legend>
+        <p class="note">${isNew ? t('One line per colour, each with its own stock. No colours? Leave the colour blank. SKU fills in by itself if left empty.')
+          : t('Each line is counted separately. Used versions are added with "Add used stock".')}</p>
+        <div class="vrows">${(isNew ? [{}] : vs).map(row).join('')}</div>
+        <button type="button" class="btn-plain" data-act="v-add">+ ${t('Add colour')}</button>
+        <template>${row()}</template>
+      </fieldset>
+      <fieldset class="box"><legend>${t('Photos')}</legend>
+        ${isNew ? '' : `<div class="gallery"><span class="note">${t('Loading…')}</span></div>`}
+        <label class="ybox small file-btn">+ ${t('Add photo')}<input name="photo_files" type="file" accept="image/*" multiple hidden></label>
+        ${isNew ? `<span class="note">${t('Photos upload when you press Save.')}</span>` : ''}
+      </fieldset>
+      <div class="actions">
+        <button type="submit" class="ybox small">${t('Save')}</button>
+        <button type="button" class="btn-plain" data-act="cancel">${t('Cancel')}</button>
+        ${isNew ? '' : `<button type="button" class="btn-plain btn-danger" data-act="archive">${t('Archive')}</button>`}
+      </div>
+    </form>`;
+  formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const f = formEl.querySelector('form');
+  deskFocus(f.elements.category_id);
+  const nextEl = f.querySelector('[data-next]');
+
+  // Part ID: suggest the next free number in the category's range, warn if outside it
+  async function checkId(suggest) {
+    const c = catById(f.elements.category_id.value);
+    nextEl.textContent = '';
+    if (!c) return;
+    if (c.range_from === null) { nextEl.textContent = t('This category has no number range.'); return; }
+    const no = Number(f.elements.part_no.value);
+    if (suggest && isNew && !f.elements.part_no.value) {
+      try {
+        const r = await api(`parts/next-id?category=${c.id}`);
+        if (r.next) { f.elements.part_no.value = r.next; fillSkus(); }
+        nextEl.textContent = r.next ? t('Next free ID in {r}', { r: rangeText(c) }) : t('No free IDs left in {r}', { r: rangeText(c) });
+      } catch (e) { /* ignore */ }
+      return;
+    }
+    if (f.elements.part_no.value && (no < c.range_from || no > c.range_to)) nextEl.innerHTML = `<span class="neg">⚠ ${esc(t('Outside this category\'s range ({r})', { r: rangeText(c) }))}</span>`;
+    else nextEl.textContent = t('Range {r}', { r: rangeText(c) });
+  }
+  // Empty SKU boxes show the suggested SKU as a hint
+  function fillSkus() {
+    f.querySelectorAll('.vrow').forEach((r) => {
+      r.querySelector('[name=v_sku]').placeholder = skuFor(f.elements.part_no.value, r.querySelector('[name=v_colour]').value, r.dataset.used === '1') || 'SKU';
+    });
+  }
+  f.elements.category_id.addEventListener('change', () => checkId(true));
+  f.elements.part_no.addEventListener('input', () => { checkId(false); fillSkus(); });
+  f.addEventListener('input', (ev) => { if (ev.target.name === 'v_colour') fillSkus(); });
+  checkId(false); fillSkus();
+
+  const removed = [];
+  f.addEventListener('click', async (ev) => {
+    const act = ev.target.closest('[data-act]')?.dataset.act;
+    if (act === 'v-add') {
+      f.querySelector('.vrows').insertAdjacentHTML('beforeend', f.querySelector('template').innerHTML);
+      fillSkus();
+      f.querySelector('.vrows .vrow:last-child input').focus();
+    } else if (act === 'v-del') {
+      const r = ev.target.closest('.vrow');
+      if (f.querySelectorAll('.vrow').length === 1) return toast(t('A part needs at least one line'));
+      if (r.dataset.vid) removed.push(r.dataset.vid);
+      r.remove();
+    } else if (act === 'cancel') formEl.innerHTML = '';
+    else if (act === 'archive') {
+      try { await api(`parts/${p.id}/archive`, { method: 'POST', body: {} }); toast(t('Archived')); formEl.innerHTML = ''; await done(); } catch (e) { toast(e.message); }
+    } else if (act === 'ph-del') {
+      try { await api(`photos/${ev.target.dataset.pid}`, { method: 'DELETE' }); ev.target.closest('.ph').remove(); } catch (e) { toast(e.message); }
+    }
+  });
+
+  const gallery = f.querySelector('.gallery');
+  async function loadGallery() {
+    if (!gallery) return;
+    try {
+      const ids = await api(`parts/${p.id}/photos`);
+      gallery.innerHTML = ids.length ? ids.map((id) => `<div class="ph"><img src="api/photos/${id}?size=thumb" alt=""><button type="button" class="ph-del" data-act="ph-del" data-pid="${id}" aria-label="${esc(t('Remove photo'))}">×</button></div>`).join('')
+        : `<span class="note">${t('No photos yet.')}</span>`;
+    } catch (e) { gallery.innerHTML = `<span class="note">${esc(e.message)}</span>`; }
+  }
+  loadGallery();
+  f.elements.photo_files.addEventListener('change', async () => {
+    if (isNew) { toast(t('{n} photo(s) will upload when you save', { n: f.elements.photo_files.files.length })); return; }
+    for (const file of f.elements.photo_files.files) {
+      try { await uploadPhoto(p.id, file); } catch (e) { toast(e.message); }
+    }
+    f.elements.photo_files.value = '';
+    loadGallery();
+  });
+
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const cost = toPence(f.elements.cost.value), sell = toPence(f.elements.sell.value);
+    if (cost === undefined) return toast(t('Cost price looks wrong'));
+    if (sell === undefined) return toast(t('Sell price looks wrong'));
+    const body = { part_no: f.elements.part_no.value.trim(), name: f.elements.name.value, order_name: f.elements.order_name.value,
+      category_id: f.elements.category_id.value, cost_pence: cost, sell_pence: sell, notes: f.elements.notes.value };
+    const rows = [...f.querySelectorAll('.vrow')].map((r) => ({ id: r.dataset.vid, used: r.dataset.used === '1',
+      colour: r.querySelector('[name=v_colour]').value.trim(), sku: r.querySelector('[name=v_sku]').value.trim(),
+      qty: r.querySelector('[name=v_qty]')?.value, cost: r.querySelector('[name=v_cost]')?.value }));
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true;
+    try {
+      if (isNew) {
+        const r = await api('parts', { method: 'POST', body: { ...body, variants: rows.map((x) => ({ colour: x.colour, sku: x.sku, opening_qty: x.qty })) } });
+        for (const file of f.elements.photo_files.files) { try { await uploadPhoto(r.id, file); } catch (e) { toast(e.message); } }
+        toast(t('Part saved'));
+      } else {
+        await api(`parts/${p.id}`, { method: 'PUT', body });
+        for (const vid of removed) await api(`variants/${vid}/archive`, { method: 'POST', body: {} });
+        for (const x of rows) {
+          if (x.id) {
+            const old = vs.find((v) => v.id === x.id);
+            const c = x.used ? toPence(x.cost) : old.cost_pence;
+            if (c === undefined) throw new Error(t('Cost price looks wrong'));
+            const sku = x.sku || skuFor(body.part_no, x.colour, x.used);
+            if ((old.colour || '') !== x.colour || old.sku !== sku || old.cost_pence !== c) {
+              await api(`variants/${x.id}`, { method: 'PUT', body: { colour: x.colour, sku, cost_pence: c } });
+            }
+          } else {
+            await api(`parts/${p.id}/variants`, { method: 'POST', body: { colour: x.colour, sku: x.sku } });
+          }
+        }
+        toast(t('Saved'));
+      }
+      formEl.innerHTML = '';
+      await done();
+    } catch (e) {
+      toast(e.message);
+      if (!isNew) { await loadParts(); }
+    } finally { btn.disabled = false; }
+  };
+}
+
+// Shrink a photo on the device before upload: main up to 1600px, thumbnail up to 480px
+async function shrink(file, maxSide, quality) {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+}
+async function uploadPhoto(partId, file) {
+  if (!file.type.startsWith('image/')) throw new Error(t('That file is not a photo'));
+  const fd = new FormData();
+  fd.append('photo', await shrink(file, 1600, 0.85), 'photo.jpg');
+  fd.append('thumb', await shrink(file, 480, 0.78), 'thumb.jpg');
+  const res = await fetch(`api/parts/${partId}/photos`, { method: 'POST', body: fd, headers: { 'x-stock-app': '1' } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(t(data.error || 'Upload failed'));
+  return data;
+}
+
+// ===================== CATEGORIES =====================
+async function pageCategories() {
+  app.innerHTML = `
+    <div class="page-head"><h1>${t('Categories')}</h1><button class="ybox small" id="add" type="button">+ ${t('Main category')}</button></div>
+    <p class="note" style="margin-bottom:14px">${t('Main categories (e.g. Eskuta, Premium, Other Bikes, Accessories, Shared) with sub-categories inside. A number range (e.g. 1000–1999) lets the app suggest the next free Part ID.')}</p>
+    <div id="form"></div>
+    <div id="cats"><p class="note">${t('Loading…')}</p></div>
+    <div class="archived"><button type="button" class="btn-plain" id="arch">${t('Show archived')}</button></div>`;
+  const formEl = document.getElementById('form');
+  const box = document.getElementById('cats');
+  let showArch = false;
+  async function render() {
+    try { await Promise.all([loadCats(), loadParts()]); } catch (e) { box.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+    const mains = mainCats(true).filter((m) => showArch || !m.deleted);
+    // a main category's count includes the parts in its sub-categories
+    const count = (c) => c.part_count + (c.parent_id ? 0 : subCats(c.id, true).reduce((a, s) => a + s.part_count, 0));
+    const line = (c) => `<span>${esc(c.name)}${rangeText(c) ? ` <small class="note">(${rangeText(c)})</small>` : ''}
+      <small class="note"> · ${t('{n} parts', { n: count(c) })}</small>${c.deleted ? ` <span class="badge grey">${t('Archived')}</span>` : ''}</span>`;
+    const btns = (c, main) => c.deleted
+      ? `<button type="button" class="btn-plain" data-act="restore" data-id="${c.id}">${t('Restore')}</button>`
+      : `${main ? `<button type="button" class="btn-plain" data-act="add-sub" data-id="${c.id}">+ ${t('Sub-category')}</button>` : ''}
+         <button type="button" class="ybox small white" data-act="edit" data-id="${c.id}">${t('Edit')}</button>`;
+    box.innerHTML = mains.length ? mains.map((m) => `<div class="panel cat-panel">
+        <div class="cat-line cat-main">${line(m)}<span class="cat-btns">${btns(m, true)}</span></div>
+        ${subCats(m.id, true).filter((s) => showArch || !s.deleted).map((s) => `<div class="cat-line">${line(s)}<span class="cat-btns">${btns(s, false)}</span></div>`).join('')}
+      </div>`).join('') : `<p class="note">${t('No categories yet. Add your first main category.')}</p>`;
+  }
+  function form(c, parentId) {
+    const isNew = !c;
+    const parent = parentId ? catById(parentId) : c?.parent_id ? catById(c.parent_id) : null;
+    formEl.innerHTML = `<form class="panel" novalidate>
+      <h2>${isNew ? (parent ? t('New sub-category in {x}', { x: parent.name }) : t('New main category')) : t('Edit category')}</h2>
+      <label>${t('Name')} *<input name="name" type="text" maxlength="80" value="${esc(c?.name || '')}"></label>
+      <div class="row2">
+        <label>${t('Part ID range from')}<input name="from" type="number" inputmode="numeric" min="0" value="${esc(c?.range_from ?? '')}" placeholder="1000"></label>
+        <label>${t('to')}<input name="to" type="number" inputmode="numeric" min="0" value="${esc(c?.range_to ?? '')}" placeholder="1999"></label>
+      </div>
+      <p class="note">${t('Optional. Ranges must not overlap.')}</p>
+      <div class="actions">
+        <button type="submit" class="ybox small">${t('Save')}</button>
+        <button type="button" class="btn-plain" data-act="cancel">${t('Cancel')}</button>
+        ${isNew ? '' : `<button type="button" class="btn-plain btn-danger" data-act="archive">${t('Archive')}</button>`}
+      </div></form>`;
+    const f = formEl.querySelector('form');
+    deskFocus(f.elements.name);
+    formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    f.onclick = async (ev) => {
+      const act = ev.target.closest('[data-act]')?.dataset.act;
+      if (act === 'cancel') formEl.innerHTML = '';
+      if (act === 'archive') {
+        try { await api(`categories/${c.id}/archive`, { method: 'POST', body: {} }); toast(t('Archived')); formEl.innerHTML = ''; render(); } catch (e) { toast(e.message); }
+      }
+    };
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const body = { name: f.elements.name.value, range_from: f.elements.from.value, range_to: f.elements.to.value, parent_id: parentId || null };
+      try {
+        if (isNew) await api('categories', { method: 'POST', body });
+        else await api(`categories/${c.id}`, { method: 'PUT', body });
+        toast(t('Saved'));
+        formEl.innerHTML = '';
+        render();
+      } catch (e) { toast(e.message); }
+    };
+  }
+  document.getElementById('add').onclick = () => form(null, null);
+  document.getElementById('arch').onclick = (ev) => { showArch = !showArch; ev.target.textContent = showArch ? t('Hide archived') : t('Show archived'); render(); };
+  box.onclick = async (ev) => {
+    const b = ev.target.closest('[data-act]');
+    if (!b) return;
+    const c = catById(b.dataset.id);
+    if (b.dataset.act === 'edit') form(c, null);
+    if (b.dataset.act === 'add-sub') form(null, c.id);
+    if (b.dataset.act === 'restore') {
+      try { await api(`categories/${c.id}/restore`, { method: 'POST', body: {} }); toast(t('Restored')); render(); } catch (e) { toast(e.message); }
+    }
+  };
+  render();
+}
+
+// ===================== SETTINGS =====================
+function tabsHtml(base, items, current) {
+  return `<div class="tabs" role="tablist">${items.map(([key, label]) =>
+    `<button class="tab" role="tab" aria-selected="${key === current}" onclick="location.hash='#/${base}/${key}'">${label}</button>`).join('')}</div>`;
+}
+async function pageSettings(tab) {
+  const tabs = [['shops', t('Shops')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
+  const cur = tabs.some(([k]) => k === tab) ? tab : 'shops';
+  app.innerHTML = `<h1>${t('Settings')}</h1>${tabsHtml('settings', tabs, cur)}<div id="set-body"></div>`;
+  const el = document.getElementById('set-body');
+  if (cur === 'account') return accountSettings(el);
+  if (cur === 'backups') return backupSettings(el);
+  if (cur === 'log') return changeLog(el);
+  return shopSettings(el);
+}
+
+async function shopSettings(el) {
+  try { SETTINGS = await api('settings'); } catch (e) { el.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  el.innerHTML = `<form class="panel" novalidate><h2>${t('Shops')}</h2>
+    <p class="note">${t('The two shops you send stock to.')}</p>
+    <div class="row2">
+      <label>${t('Shop 1 name')}<input name="s1" type="text" maxlength="60" value="${esc(SETTINGS.shops[0])}"></label>
+      <label>${t('Shop 2 name')}<input name="s2" type="text" maxlength="60" value="${esc(SETTINGS.shops[1])}"></label>
+    </div>
+    <div class="actions end"><button type="submit" class="ybox small">${t('Save')}</button></div></form>`;
+  const f = el.querySelector('form');
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { SETTINGS = await api('settings', { method: 'PUT', body: { shops: [f.elements.s1.value, f.elements.s2.value] } }); toast(t('Saved')); } catch (e) { toast(e.message); }
+  };
+}
+
+function backupSettings(el) {
+  el.innerHTML = `<div class="panel"><h2>${t('Download a backup now')}</h2>
+      <p class="note">${t('Saves everything (parts, categories, stock movements, settings, change log) as one file. Keep it somewhere safe, e.g. Google Drive.')}</p>
+      <div class="actions end">
+        <a class="ybox small white" href="api/backup?photos=1" download>${t('With photos')}</a>
+        <a class="ybox small" href="api/backup" download>${t('Download backup')}</a>
+      </div></div>
+    <p class="note">${t('Extra safety: Cloudflare can also roll the database back to any minute in the last 7 days.')}</p>`;
+}
+
+async function changeLog(el) {
+  el.innerHTML = `<div class="panel"><h2>${t('Change log')}</h2>
+    <input type="search" name="q" placeholder="${esc(t('Search'))}" style="margin-bottom:12px">
+    <ul class="hist-list" id="log"></ul>
+    <div class="actions"><button type="button" class="btn-plain" id="more" hidden>${t('Show more')}</button></div></div>`;
+  const list = el.querySelector('#log'), more = el.querySelector('#more'), q = el.querySelector('[name=q]');
+  if (!CATS.length) { try { await loadCats(); } catch (e) { /* names only */ } }
+  let next = null, timer;
+  async function load(append) {
+    try {
+      const r = await api(`changelog?q=${encodeURIComponent(q.value)}${append && next ? '&before=' + encodeURIComponent(next) : ''}`);
+      const html = r.rows.map((x) => `<li>${esc(logText(x))}<br><small>${esc(niceDateTime(x.at))} · ${esc(x.who || '')}</small></li>`).join('');
+      list.innerHTML = append ? list.innerHTML + html : html || `<li>${t('Nothing found.')}</li>`;
+      next = r.next; more.hidden = !next;
+    } catch (e) { list.innerHTML = `<li>${esc(e.message)}</li>`; }
+  }
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => load(false), 300); });
+  more.onclick = () => load(true);
+  load(false);
+}
+
+// ---------- sign-in ----------
+function authScreen(html) {
+  document.body.classList.add('signed-out');
+  app.innerHTML = `<div class="auth-wrap"><div class="brandlogo big" aria-hidden="true"></div>${html}</div>`;
+  const f = app.querySelector('form');
+  deskFocus(f?.querySelector('input'));
+  return f;
+}
+function showLogin(msg = '') {
+  const f = authScreen(`<form class="panel auth" novalidate>
+      <h2>${t('Sign in')}</h2>
+      ${msg ? `<p class="check bad">${esc(msg)}</p>` : ''}
+      <label>${t('Email')}<input name="email" type="email" autocomplete="username" required></label>
+      <label>${t('Password')}<input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="actions end"><button type="submit" class="ybox small">${t('Sign in')}</button></div>
+    </form>`);
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('auth/login', { method: 'POST', body: { email: f.elements.email.value, password: f.elements.password.value } });
+      boot();
+    } catch (e) { toast(e.message); f.elements.password.value = ''; f.elements.password.focus(); }
+  });
+}
+function showSetup() {
+  const f = authScreen(`<form class="panel auth" novalidate>
+      <h2>${t('Create your account')}</h2>
+      <p class="note">${t('First time only. You need the one-time setup code from Claude.')}</p>
+      <label>${t('Setup code')}<input name="code" type="text" autocomplete="off" placeholder="XXXX-XXXX-XXXX" required></label>
+      <label>${t('Your name')}<input name="name" type="text" autocomplete="name" required></label>
+      <label>${t('Email (you sign in with this)')}<input name="email" type="email" autocomplete="username" required></label>
+      <label>${t('Password (at least 10 characters)')}<input name="password" type="password" autocomplete="new-password" required></label>
+      <label>${t('Password again')}<input name="password2" type="password" autocomplete="new-password" required></label>
+      <div class="actions end"><button type="submit" class="ybox small">${t('Create account')}</button></div>
+    </form>`);
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (f.elements.password.value !== f.elements.password2.value) return toast(t("The passwords don't match"));
+    try {
+      await api('auth/setup', { method: 'POST', body: { code: f.elements.code.value, name: f.elements.name.value, email: f.elements.email.value, password: f.elements.password.value } });
+      toast(t('Account created'));
+      boot();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+// Installable app (Android: Chrome offers "Install app")
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (ev) => { ev.preventDefault(); installPrompt = ev; });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+function accountSettings(el) {
+  el.innerHTML = `<div class="panel"><h2>${t('My account')}</h2>
+      <dl class="det"><dt>${t('Name')}</dt><dd>${esc(ME.name)}</dd><dt>${t('Email')}</dt><dd>${esc(ME.email)}</dd></dl>
+      <div class="actions end">
+        ${installPrompt ? `<button type="button" class="btn-plain" data-act="install">📲 ${t('Install app on this device')}</button>` : ''}
+        <button type="button" class="btn-plain" data-act="out-all">${t('Sign out on all devices')}</button>
+        <button type="button" class="ybox small white" data-act="out">${t('Sign out')}</button>
+      </div></div>
+    <form class="panel" novalidate id="pw"><h2>${t('Change password')}</h2>
+      <label>${t('Current password')}<input name="current" type="password" autocomplete="current-password"></label>
+      <label>${t('New password (at least 10 characters)')}<input name="password" type="password" autocomplete="new-password"></label>
+      <label>${t('New password again')}<input name="password2" type="password" autocomplete="new-password"></label>
+      <div class="actions end"><button type="submit" class="ybox small">${t('Change password')}</button></div></form>`;
+  el.querySelector('.panel').onclick = async (ev) => {
+    const act = ev.target.dataset.act;
+    if (act === 'install' && installPrompt) { installPrompt.prompt(); installPrompt = null; return; }
+    if (act !== 'out' && act !== 'out-all') return;
+    try { await api(act === 'out' ? 'auth/logout' : 'auth/logout-all', { method: 'POST', body: {} }); } catch (e) { /* signed out anyway */ }
+    ME = null;
+    location.hash = '#/';
+    boot();
+  };
+  const f = el.querySelector('#pw');
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (f.elements.password.value !== f.elements.password2.value) return toast(t("The new passwords don't match"));
+    try {
+      await api('auth/password', { method: 'POST', body: { current: f.elements.current.value, password: f.elements.password.value } });
+      toast(t('Password changed. Other devices are signed out.'));
+      f.reset();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+// ---------- start-up, header, menu, router ----------
+async function boot() {
+  let st;
+  try { st = await api('auth/state'); } catch (e) { app.innerHTML = `<p class="note">${t('Could not reach the app:')} ${esc(e.message)}</p>`; return; }
+  if (st.needs_setup) return showSetup();
+  if (!st.user) return showLogin();
+  ME = st.user;
+  document.body.classList.remove('signed-out');
+  route();
+}
+
+const nav = document.getElementById('mnav');
+const mb = document.getElementById('mb');
+const backdrop = document.getElementById('backdrop');
+function setMenu(open) {
+  nav.classList.toggle('open', open);
+  mb.setAttribute('aria-expanded', String(open));
+  backdrop.hidden = !open;
+}
+mb.addEventListener('click', () => setMenu(!nav.classList.contains('open')));
+backdrop.addEventListener('click', () => setMenu(false));
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') setMenu(false); });
+
+function saveSetting(key, value) {
+  try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch (e) { /* not available */ }
+}
+document.getElementById('tm').addEventListener('click', () => {
+  const root = document.documentElement;
+  const nowDark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  root.dataset.theme = nowDark ? 'light' : 'dark';
+  saveSetting('stock-theme', root.dataset.theme);
+  syncBars();
+});
+function syncBars() {
+  const th = document.documentElement.dataset.theme;
+  const dark = th ? th === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#1d0f07' : '#f6efe3');
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncBars);
+syncBars();
+
+// Language button: English ⇄ Português (Brasil)
+const langBtn = document.getElementById('lang');
+function showLang() {
+  document.documentElement.lang = LANG === 'pt' ? 'pt-BR' : 'en-GB';
+  langBtn.textContent = LANG === 'pt' ? 'EN' : 'PT-BR';
+  langBtn.title = LANG === 'pt' ? 'Switch to English' : 'Mudar para português';
+  nav.querySelectorAll('a[data-page]').forEach((a) => { a.textContent = t(a.dataset.label); });
+}
+langBtn.addEventListener('click', () => {
+  LANG = LANG === 'pt' ? 'en' : 'pt';
+  saveSetting('stock-lang', LANG === 'pt' ? 'pt' : '');
+  showLang();
+  if (ME) route(); else boot();
+});
+showLang();
+
+function route() {
+  const [, page, sub] = (location.hash || '#/').split('/');
+  setMenu(false);
+  nav.querySelectorAll('a[data-page]').forEach((a) => {
+    if (a.dataset.page === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  if (!ME) return boot();
+  if (page === 'parts') pageParts();
+  else if (page === 'categories') pageCategories();
+  else if (page === 'settings') pageSettings(sub);
+  else pageMenu();
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', route);
+boot();
