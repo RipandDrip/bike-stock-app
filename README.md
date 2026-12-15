@@ -14,6 +14,11 @@ A simple stock app for the bike business's central warehouse. One user (the owne
 - Nothing is erased: records are archived. Every change goes to `change_log`.
 - Money is stored in pence.
 
+## Shop request page
+- `/shop` – shop staff pick their shop, type its PIN (set in Settings › Shops), see parts and stock, and send requests.
+- Requests appear under Send › Shop requests; sending one makes a normal "Sent to shop".
+- Phone notifications use free Web Push (no message content; the phone asks the app what is new). Keys are made automatically and kept in the `meta` table.
+
 ## Backups
 Settings → Backups downloads everything as a `.json.gz` file. To turn one back into a database:
 `node tools/restore.mjs stock-backup-XXXX.json.gz restore.sql`, then load `restore.sql` into a NEW, empty D1 database.

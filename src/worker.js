@@ -32,7 +32,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '3';
+const SCHEMA_VERSION = '4';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -93,6 +93,15 @@ async function ensureSchema(db) {
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
   await db.batch([
+    // Version 4: shop requests (sent from the shop page), shop sign-ins and phone notifications
+    db.prepare(`CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, req_no INTEGER NOT NULL UNIQUE, shop_ix INTEGER NOT NULL, shop TEXT NOT NULL,
+      staff_name TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'new', shipment_id TEXT, reply TEXT, decided_at TEXT, decided_by TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS request_lines (id TEXT PRIMARY KEY, request_id TEXT NOT NULL, variant_id TEXT NOT NULL, qty INTEGER NOT NULL)`),
+    db.prepare('CREATE INDEX IF NOT EXISTS request_lines_req ON request_lines (request_id)'),
+    db.prepare(`CREATE TABLE IF NOT EXISTS shop_sessions (id TEXT PRIMARY KEY, shop_ix INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+      agent TEXT)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS push_subs (id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, user_id TEXT, agent TEXT, created_at TEXT NOT NULL)`),
     db.prepare('CREATE INDEX IF NOT EXISTS moves_batch ON moves (batch_id)'),
     db.prepare('CREATE INDEX IF NOT EXISTS moves_ref ON moves (ref_id)'),
     db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?)").bind(SCHEMA_VERSION),
@@ -899,7 +908,6 @@ async function handleOrders(request, db, parts, who) {
 // Takes stock out ("sent" moves). Parts never come back from shops.
 // ---------------------------------------------------------------------
 async function handleShipments(request, db, parts, who) {
-  const now = new Date().toISOString();
   if (parts.length === 1 && request.method === 'GET') {
     const [s, m] = await db.batch([
       db.prepare('SELECT * FROM shipments ORDER BY ship_no DESC LIMIT 100'),
@@ -912,31 +920,41 @@ async function handleShipments(request, db, parts, who) {
   }
   if (parts.length === 1 && request.method === 'POST') {
     const body = await request.json();
-    const settings = await getSettings(db);
-    const shopIx = Number(body.shop);
-    if (![0, 1].includes(shopIx)) throw new HttpError(400, 'Choose the shop');
-    const shop = settings.shops[shopIx];
-    const date = cleanDate(body.sent_on, 'Date');
-    const note = text(body.note, 'Note', 500);
-    const lines = cleanLines(body.lines);
-    if (new Set(lines.map((l) => l.variant_id)).size !== lines.length) throw new HttpError(400, 'The same part is listed twice');
-    const vs = await variantsByIds(db, lines.map((l) => l.variant_id));
-    for (const l of lines) if (!vs[l.variant_id] || vs[l.variant_id].deleted || vs[l.variant_id].part_deleted) throw new HttpError(400, 'A part on this list is archived or missing');
-    const short = lines.filter((l) => vs[l.variant_id].stock - l.qty < 0)
-      .map((l) => ({ sku: vs[l.variant_id].sku, name: vs[l.variant_id].name, stock: vs[l.variant_id].stock, qty: l.qty }));
-    if (short.length && !body.confirm) throw new HttpError(409, 'This takes stock below zero', { short });
-    const sid = crypto.randomUUID();
-    const max = await db.prepare('SELECT COALESCE(MAX(ship_no), 0) AS m FROM shipments').first();
-    const at = atFor(date);
-    await db.batch([
-      db.prepare('INSERT INTO shipments (id, ship_no, shop, sent_on, note, who, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(sid, max.m + 1, shop, date, note, who, now),
-      ...lines.map((l) => moveStmt(db, { variant_id: l.variant_id, type: 'sent', qty: -l.qty, cost_pence: vs[l.variant_id].cost_pence ?? vs[l.variant_id].part_cost,
-        shop, batch_id: sid, note: `SEND-${String(max.m + 1).padStart(4, '0')}`, at }, who, now)),
-      logStmt(db, who, 'shipments', sid, 'sent to shop', { ship_no: max.m + 1, shop, sent_on: date, lines: lines.map((l) => ({ sku: vs[l.variant_id].sku, qty: l.qty })) }),
-    ]);
-    return json({ ok: true, id: sid, ship_no: max.m + 1 }, 201);
+    const r = await createShipment(db, who, body);
+    return json({ ok: true, ...r }, 201);
   }
   throw new HttpError(404, 'Not found');
+}
+
+// Takes stock out to a shop. Used by "Send to shop" and by sending a shop request.
+// body: { shop: 0|1, sent_on, note, lines: [{ variant_id, qty }], confirm }. extra(sid, shipNo) can add statements to the same batch.
+async function createShipment(db, who, body, extra) {
+  const now = new Date().toISOString();
+  const settings = await getSettings(db);
+  const shopIx = Number(body.shop);
+  if (![0, 1].includes(shopIx)) throw new HttpError(400, 'Choose the shop');
+  const shop = settings.shops[shopIx];
+  const date = cleanDate(body.sent_on, 'Date');
+  const note = text(body.note, 'Note', 500);
+  const lines = cleanLines(body.lines);
+  if (new Set(lines.map((l) => l.variant_id)).size !== lines.length) throw new HttpError(400, 'The same part is listed twice');
+  const vs = await variantsByIds(db, lines.map((l) => l.variant_id));
+  for (const l of lines) if (!vs[l.variant_id] || vs[l.variant_id].deleted || vs[l.variant_id].part_deleted) throw new HttpError(400, 'A part on this list is archived or missing');
+  const short = lines.filter((l) => vs[l.variant_id].stock - l.qty < 0)
+    .map((l) => ({ sku: vs[l.variant_id].sku, name: vs[l.variant_id].name, stock: vs[l.variant_id].stock, qty: l.qty }));
+  if (short.length && !body.confirm) throw new HttpError(409, 'This takes stock below zero', { short });
+  const sid = crypto.randomUUID();
+  const max = await db.prepare('SELECT COALESCE(MAX(ship_no), 0) AS m FROM shipments').first();
+  const shipNo = max.m + 1;
+  const at = atFor(date);
+  await db.batch([
+    db.prepare('INSERT INTO shipments (id, ship_no, shop, sent_on, note, who, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(sid, shipNo, shop, date, note, who, now),
+    ...lines.map((l) => moveStmt(db, { variant_id: l.variant_id, type: 'sent', qty: -l.qty, cost_pence: vs[l.variant_id].cost_pence ?? vs[l.variant_id].part_cost,
+      shop, batch_id: sid, note: `SEND-${String(shipNo).padStart(4, '0')}`, at }, who, now)),
+    logStmt(db, who, 'shipments', sid, 'sent to shop', { ship_no: shipNo, shop, sent_on: date, lines: lines.map((l) => ({ sku: vs[l.variant_id].sku, qty: l.qty })) }),
+    ...(extra ? extra(sid, shipNo) : []),
+  ]);
+  return { id: sid, ship_no: shipNo };
 }
 
 // ---------------------------------------------------------------------
@@ -1094,7 +1112,7 @@ async function handleChangeLog(url, db) {
 // Backups – GET /api/backup[?photos=1] downloads everything as one .json.gz file
 // (turn it back into a database with tools/restore.mjs)
 // ---------------------------------------------------------------------
-const BACKUP_SKIP = ['sessions'];
+const BACKUP_SKIP = ['sessions', 'shop_sessions', 'push_subs'];
 function bytesToB64(bytes) {
   let out = '';
   for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -1127,9 +1145,312 @@ async function buildBackup(db, withPhotos) {
 }
 
 // ---------------------------------------------------------------------
+// Shop request page (/shop.html) – shop staff sign in with their shop's PIN, see parts and stock, and send requests.
+// GET  /api/shop/state                 { shops, shop (signed-in shop number or null) }
+// POST /api/shop/login                 { shop: 0|1, pin }   5 wrong PINs lock that shop for an hour
+// POST /api/shop/logout
+// GET  /api/shop/parts                 categories + parts (no prices) with stock per colour / used version
+// GET  /api/shop/photos/<id>[?size=thumb]
+// GET  /api/shop/requests              this shop's last 20 requests and what happened to them
+// POST /api/shop/requests              { staff_name, note, lines: [{ variant_id, qty }] }
+// ---------------------------------------------------------------------
+const SHOP_COOKIE = 'shop_session';
+const SHOP_SESSION_DAYS = 90;
+const PIN_RE = /^\d{4,8}$/;
+const SHOP_LOCK_TRIES = 5;
+const SHOP_LOCK_MINUTES = 60;
+const MAX_REQUEST_QTY = 1000;
+const REQUESTS_PER_HOUR = 20;
+async function getMetaJson(db, key, fallback) {
+  const row = await db.prepare('SELECT value FROM meta WHERE key = ?').bind(key).first();
+  try { return row ? JSON.parse(row.value) : fallback; } catch (e) { return fallback; }
+}
+const setMetaStmt = (db, key, value) => db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').bind(key, JSON.stringify(value));
+function shopCookieOf(request) {
+  const m = (request.headers.get('cookie') || '').match(new RegExp(`(?:^|;\\s*)${SHOP_COOKIE}=([A-Za-z0-9_-]+)`));
+  return m ? m[1] : null;
+}
+const shopCookie = (token, maxAge) => `${SHOP_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+async function currentShop(db, request) {
+  const token = shopCookieOf(request);
+  if (!token) return null;
+  const row = await db.prepare('SELECT shop_ix, expires_at FROM shop_sessions WHERE id = ?').bind(await sha256hex(token)).first();
+  if (!row || row.expires_at < new Date().toISOString()) return null;
+  return row.shop_ix;
+}
+async function shopParts(db) {
+  const [c, p, v, s, ph] = await db.batch([
+    db.prepare('SELECT id, parent_id, name, range_from, sort FROM categories WHERE deleted = 0 ORDER BY sort, range_from, name COLLATE NOCASE'),
+    db.prepare('SELECT id, part_no, name, category_id FROM parts WHERE deleted = 0 ORDER BY CAST(part_no AS INTEGER)'),
+    db.prepare('SELECT id, part_id, colour, used, sku FROM variants WHERE deleted = 0 ORDER BY used, colour COLLATE NOCASE'),
+    db.prepare('SELECT variant_id, SUM(qty) AS stock FROM moves GROUP BY variant_id'),
+    db.prepare('SELECT part_id, MIN(id) AS photo_id FROM photos WHERE deleted = 0 GROUP BY part_id'),
+  ]);
+  const stock = Object.fromEntries(s.results.map((r) => [r.variant_id, r.stock]));
+  const photo = Object.fromEntries(ph.results.map((r) => [r.part_id, r.photo_id]));
+  const byPart = {};
+  for (const x of v.results) (byPart[x.part_id] ||= []).push({ id: x.id, colour: x.colour, used: x.used, sku: x.sku, stock: stock[x.id] || 0 });
+  return {
+    categories: c.results,
+    parts: p.results.filter((r) => byPart[r.id]).map((r) => ({ ...r, photo_id: photo[r.id] || null, variants: byPart[r.id] })),
+  };
+}
+async function requestLines(db, ids) {
+  if (!ids.length) return {};
+  const { results } = await db.prepare(`SELECT rl.request_id, rl.variant_id, rl.qty, v.sku, v.colour, v.used, p.part_no, p.name,
+      (SELECT COALESCE(SUM(qty), 0) FROM moves m WHERE m.variant_id = rl.variant_id) AS stock
+    FROM request_lines rl JOIN variants v ON v.id = rl.variant_id JOIN parts p ON p.id = v.part_id
+    WHERE rl.request_id IN (${ids.map(() => '?').join(',')}) ORDER BY CAST(p.part_no AS INTEGER), v.used, v.colour`).bind(...ids).all();
+  const out = {};
+  for (const x of results) (out[x.request_id] ||= []).push(x);
+  return out;
+}
+async function sentLines(db, shipmentIds) {
+  if (!shipmentIds.length) return {};
+  const { results } = await db.prepare(`SELECT m.batch_id, m.variant_id, -m.qty AS qty, v.sku, v.colour, v.used, p.part_no, p.name FROM moves m
+    JOIN variants v ON v.id = m.variant_id JOIN parts p ON p.id = v.part_id
+    WHERE m.type = 'sent' AND m.batch_id IN (${shipmentIds.map(() => '?').join(',')})`).bind(...shipmentIds).all();
+  const out = {};
+  for (const x of results) (out[x.batch_id] ||= []).push(x);
+  return out;
+}
+async function handleShop(request, db, parts, url, env, ctx) {
+  const now = new Date().toISOString();
+  const action = parts[1];
+  const settings = await getSettings(db);
+  const pins = await getMetaJson(db, 'shop_pins', [null, null]);
+
+  if (action === 'state' && request.method === 'GET') {
+    const shop = await currentShop(db, request);
+    return json({ shops: settings.shops, pins_set: pins.map(Boolean), shop });
+  }
+  if (action === 'login' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const ix = Number(body.shop);
+    if (![0, 1].includes(ix)) throw new HttpError(400, 'Choose your shop');
+    if (!pins[ix]) throw new HttpError(403, 'This shop has no PIN yet. Ask the warehouse.');
+    const locks = await getMetaJson(db, 'shop_lock', {});
+    const lock = locks[ix] || { fails: 0, until: null };
+    if (lock.until && lock.until > now) throw new HttpError(429, 'Too many wrong PINs. Try again in an hour.');
+    const pin = String(body.pin || '').trim();
+    if (!PIN_RE.test(pin) || !(await checkPassword(pin, pins[ix]))) {
+      lock.fails = (lock.until && lock.until <= now ? 0 : lock.fails) + 1;
+      lock.until = null;
+      const stmts = [];
+      if (lock.fails >= SHOP_LOCK_TRIES) {
+        lock.until = new Date(Date.now() + SHOP_LOCK_MINUTES * 6e4).toISOString();
+        lock.fails = 0;
+        stmts.push(logStmt(db, settings.shops[ix], 'shop', String(ix), 'shop PIN locked (5 wrong tries)', null));
+      }
+      locks[ix] = lock;
+      await db.batch([setMetaStmt(db, 'shop_lock', locks), ...stmts]);
+      throw new HttpError(401, 'Wrong PIN');
+    }
+    const token = b64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    locks[ix] = { fails: 0, until: null };
+    await db.batch([
+      db.prepare('INSERT INTO shop_sessions (id, shop_ix, created_at, expires_at, agent) VALUES (?, ?, ?, ?, ?)')
+        .bind(await sha256hex(token), ix, now, new Date(Date.now() + SHOP_SESSION_DAYS * 864e5).toISOString(), (request.headers.get('user-agent') || '').slice(0, 200)),
+      db.prepare('DELETE FROM shop_sessions WHERE expires_at < ?').bind(now),
+      setMetaStmt(db, 'shop_lock', locks),
+    ]);
+    return json({ ok: true, shop: ix }, 200, { 'set-cookie': shopCookie(token, SHOP_SESSION_DAYS * 86400) });
+  }
+  if (action === 'logout' && request.method === 'POST') {
+    const token = shopCookieOf(request);
+    if (token) await db.prepare('DELETE FROM shop_sessions WHERE id = ?').bind(await sha256hex(token)).run();
+    return json({ ok: true }, 200, { 'set-cookie': shopCookie('', 0) });
+  }
+
+  const shop = await currentShop(db, request);
+  if (shop === null) throw new HttpError(401, 'Please enter your shop PIN');
+
+  if (action === 'parts' && request.method === 'GET') return json(await shopParts(db));
+  if (action === 'photos' && request.method === 'GET') {
+    const pid = parts[2];
+    if (!UUID_RE.test(pid || '')) throw new HttpError(404, 'Not found');
+    const thumb = url.searchParams.get('size') === 'thumb';
+    const row = await db.prepare(`SELECT ph.mime, ${thumb ? 'COALESCE(ph.thumb, ph.data)' : 'ph.data'} AS bytes FROM photos ph JOIN parts p ON p.id = ph.part_id
+      WHERE ph.id = ? AND ph.deleted = 0 AND p.deleted = 0`).bind(pid).first();
+    if (!row) throw new HttpError(404, 'Not found');
+    return new Response(new Uint8Array(row.bytes), {
+      headers: { 'content-type': thumb ? 'image/jpeg' : row.mime, 'cache-control': 'private, max-age=31536000, immutable', 'x-robots-tag': 'noindex, nofollow' },
+    });
+  }
+  if (action === 'requests' && request.method === 'GET') {
+    const { results } = await db.prepare('SELECT id, req_no, staff_name, note, status, shipment_id, reply, decided_at, created_at FROM requests WHERE shop_ix = ? ORDER BY req_no DESC LIMIT 20').bind(shop).all();
+    const asked = await requestLines(db, results.map((r) => r.id));
+    const sent = await sentLines(db, results.map((r) => r.shipment_id).filter(Boolean));
+    return json(results.map((r) => ({ ...r, lines: (asked[r.id] || []).map(({ stock, ...l }) => l), sent: r.shipment_id ? sent[r.shipment_id] || [] : null })));
+  }
+  if (action === 'requests' && request.method === 'POST') {
+    const body = await request.json();
+    const staff = text(body.staff_name, 'Your name', 60);
+    const note = text(body.note, 'Note', 500);
+    const lines = cleanLines(body.lines);
+    if (lines.some((l) => l.qty > MAX_REQUEST_QTY)) throw new HttpError(400, `At most ${MAX_REQUEST_QTY} of one part`);
+    if (new Set(lines.map((l) => l.variant_id)).size !== lines.length) throw new HttpError(400, 'The same part is listed twice');
+    const recent = await db.prepare('SELECT COUNT(*) AS n FROM requests WHERE shop_ix = ? AND created_at > ?').bind(shop, new Date(Date.now() - 36e5).toISOString()).first();
+    if (recent.n >= REQUESTS_PER_HOUR) throw new HttpError(429, 'Too many requests this hour. Please wait a little.');
+    const vs = await variantsByIds(db, lines.map((l) => l.variant_id));
+    for (const l of lines) if (!vs[l.variant_id] || vs[l.variant_id].deleted || vs[l.variant_id].part_deleted) throw new HttpError(400, 'A part in your basket is no longer available. Refresh the page.');
+    const id = crypto.randomUUID();
+    const max = await db.prepare('SELECT COALESCE(MAX(req_no), 0) AS m FROM requests').first();
+    const reqNo = max.m + 1;
+    await db.batch([
+      db.prepare(`INSERT INTO requests (id, req_no, shop_ix, shop, staff_name, note, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?)`)
+        .bind(id, reqNo, shop, settings.shops[shop], staff, note, now, now),
+      ...lines.map((l) => db.prepare('INSERT INTO request_lines (id, request_id, variant_id, qty) VALUES (?, ?, ?, ?)').bind(crypto.randomUUID(), id, l.variant_id, l.qty)),
+      logStmt(db, staff ? `${staff} (${settings.shops[shop]})` : settings.shops[shop], 'requests', id, 'shop request', { req_no: reqNo, lines: lines.map((l) => ({ sku: vs[l.variant_id].sku, qty: l.qty })) }),
+    ]);
+    ctx.waitUntil(pushAll(db, url.origin).catch((e) => console.error('push', e)));
+    return json({ ok: true, id, req_no: reqNo }, 201);
+  }
+  throw new HttpError(404, 'Not found');
+}
+
+// ---------------------------------------------------------------------
+// Shop requests in the owner's app
+// GET  /api/requests                   last 100 requests (new first) with lines and stock now
+// GET  /api/requests/summary           { new, latest } – for the menu badge and phone notification
+// POST /api/requests/<id>/send         { sent_on, note, lines: [{ variant_id, qty }], confirm } – becomes a normal "Sent to shop"
+// POST /api/requests/<id>/decline      { reply }
+// PUT  /api/requests/pins              { shop: 0|1, pin } – set / change a shop's PIN (signs that shop out everywhere)
+// ---------------------------------------------------------------------
+async function requestSummary(db) {
+  const [n, last] = await db.batch([
+    db.prepare("SELECT COUNT(*) AS n FROM requests WHERE status = 'new'"),
+    db.prepare("SELECT r.req_no, r.shop, r.staff_name, (SELECT COUNT(*) FROM request_lines rl WHERE rl.request_id = r.id) AS lines FROM requests r WHERE status = 'new' ORDER BY req_no DESC LIMIT 1"),
+  ]);
+  return { new: n.results[0].n, latest: last.results[0] || null };
+}
+async function handleRequests(request, db, parts, who) {
+  const now = new Date().toISOString();
+  if (parts.length === 1 && request.method === 'GET') {
+    const { results } = await db.prepare("SELECT * FROM requests ORDER BY CASE status WHEN 'new' THEN 0 ELSE 1 END, req_no DESC LIMIT 100").all();
+    const asked = await requestLines(db, results.slice(0, 95).map((r) => r.id));
+    const ships = results.map((r) => r.shipment_id).filter(Boolean).slice(0, 95);
+    const sent = await sentLines(db, ships);
+    const shipNos = ships.length ? Object.fromEntries((await db.prepare(`SELECT id, ship_no FROM shipments WHERE id IN (${ships.map(() => '?').join(',')})`).bind(...ships).all()).results.map((x) => [x.id, x.ship_no])) : {};
+    return json(results.map((r) => ({ ...r, lines: asked[r.id] || [], sent: r.shipment_id ? sent[r.shipment_id] || [] : null, ship_no: shipNos[r.shipment_id] || null })));
+  }
+  if (parts[1] === 'summary' && request.method === 'GET') return json(await requestSummary(db));
+  if (parts[1] === 'pins' && request.method === 'PUT') {
+    const body = await request.json();
+    const ix = Number(body.shop);
+    if (![0, 1].includes(ix)) throw new HttpError(400, 'Choose the shop');
+    const pin = String(body.pin || '').trim();
+    if (!PIN_RE.test(pin)) throw new HttpError(400, 'The PIN must be 4 to 8 numbers');
+    const pins = await getMetaJson(db, 'shop_pins', [null, null]);
+    pins[ix] = await hashPassword(pin);
+    const locks = await getMetaJson(db, 'shop_lock', {});
+    locks[ix] = { fails: 0, until: null };
+    await db.batch([
+      setMetaStmt(db, 'shop_pins', pins),
+      setMetaStmt(db, 'shop_lock', locks),
+      db.prepare('DELETE FROM shop_sessions WHERE shop_ix = ?').bind(ix),
+      logStmt(db, who, 'settings', 'shop_pins', 'shop PIN changed', { shop: (await getSettings(db)).shops[ix] }),
+    ]);
+    return json({ ok: true, pins_set: pins.map(Boolean) });
+  }
+  const id = uuid(parts[1], 'Request');
+  const req = await db.prepare('SELECT * FROM requests WHERE id = ?').bind(id).first();
+  if (!req) throw new HttpError(404, 'Not found');
+  if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+  if (req.status !== 'new') throw new HttpError(409, 'This request has already been dealt with');
+  const body = await request.json();
+  const label = `REQ-${String(req.req_no).padStart(4, '0')}`;
+  if (parts[2] === 'send') {
+    const note = text(body.note, 'Note', 450);
+    const r = await createShipment(db, who, { ...body, shop: req.shop_ix, note: [label + (req.staff_name ? ` (${req.staff_name})` : ''), note].filter(Boolean).join(' · ') },
+      (sid) => [
+        db.prepare("UPDATE requests SET status = 'sent', shipment_id = ?, reply = ?, decided_at = ?, decided_by = ?, updated_at = ? WHERE id = ? AND status = 'new'")
+          .bind(sid, note, now, who, now, id),
+        logStmt(db, who, 'requests', id, 'request sent', { req_no: req.req_no, shipment_id: sid }),
+      ]);
+    return json({ ok: true, ...r });
+  }
+  if (parts[2] === 'decline') {
+    const reply = text(body.reply, 'Reply', 500);
+    await db.batch([
+      db.prepare("UPDATE requests SET status = 'declined', reply = ?, decided_at = ?, decided_by = ?, updated_at = ? WHERE id = ?").bind(reply, now, who, now, id),
+      logStmt(db, who, 'requests', id, 'request declined', { req_no: req.req_no, reply }),
+    ]);
+    return json({ ok: true });
+  }
+  throw new HttpError(404, 'Not found');
+}
+
+// ---------------------------------------------------------------------
+// Phone notifications (Web Push, free). The push carries no content: the phone wakes up, asks the app what is new, and shows it.
+// Keys (VAPID) are made automatically the first time and kept in the database.
+// GET /api/push/key · POST /api/push/subscribe { endpoint } · POST /api/push/unsubscribe { endpoint } · POST /api/push/test
+// ---------------------------------------------------------------------
+const b64url = (buf) => b64(buf).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function vapidKeys(db) {
+  let k = await getMetaJson(db, 'vapid', null);
+  if (k) return k;
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const made = { jwk: await crypto.subtle.exportKey('jwk', pair.privateKey), pub: b64url(await crypto.subtle.exportKey('raw', pair.publicKey)) };
+  await db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('vapid', ?)").bind(JSON.stringify(made)).run();
+  return getMetaJson(db, 'vapid', made);
+}
+async function vapidHeader(keys, endpoint, origin) {
+  const enc = (o) => b64url(new TextEncoder().encode(JSON.stringify(o)));
+  const unsigned = `${enc({ typ: 'JWT', alg: 'ES256' })}.${enc({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: origin })}`;
+  const key = await crypto.subtle.importKey('jwk', keys.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(unsigned));
+  return `vapid t=${unsigned}.${b64url(sig)}, k=${keys.pub}`;
+}
+async function pushAll(db, origin) {
+  const { results } = await db.prepare('SELECT id, endpoint FROM push_subs').all();
+  if (!results.length) return { sent: 0, failed: 0 };
+  const keys = await vapidKeys(db);
+  let sent = 0, failed = 0;
+  const gone = [];
+  await Promise.all(results.map(async (s) => {
+    try {
+      const res = await fetch(s.endpoint, { method: 'POST', headers: { authorization: await vapidHeader(keys, s.endpoint, origin), ttl: '86400', urgency: 'high', 'content-length': '0' } });
+      if (res.ok) sent++;
+      else { failed++; if (res.status === 404 || res.status === 410) gone.push(s.id); else console.error('push failed', res.status, await res.text()); }
+    } catch (e) { failed++; console.error('push error', e); }
+  }));
+  if (gone.length) await db.batch(gone.map((id) => db.prepare('DELETE FROM push_subs WHERE id = ?').bind(id)));
+  return { sent, failed };
+}
+function cleanEndpoint(v) {
+  let u;
+  try { u = new URL(String(v || '')); } catch (e) { throw new HttpError(400, 'Notifications could not be turned on'); }
+  if (u.protocol !== 'https:' || String(v).length > 1000) throw new HttpError(400, 'Notifications could not be turned on');
+  return u.href;
+}
+async function handlePush(request, db, parts, user, url) {
+  const action = parts[1];
+  if (action === 'key' && request.method === 'GET') return json({ key: (await vapidKeys(db)).pub });
+  if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+  if (action === 'test') return json(await pushAll(db, url.origin));
+  const body = await request.json();
+  const endpoint = cleanEndpoint(body.endpoint);
+  const id = await sha256hex(endpoint);
+  if (action === 'subscribe') {
+    await db.batch([
+      db.prepare('INSERT OR REPLACE INTO push_subs (id, endpoint, user_id, agent, created_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(id, endpoint, user.id, (request.headers.get('user-agent') || '').slice(0, 200), new Date().toISOString()),
+      logStmt(db, user.name, 'settings', 'push', 'phone notifications on', null),
+    ]);
+    return json({ ok: true });
+  }
+  if (action === 'unsubscribe') {
+    await db.prepare('DELETE FROM push_subs WHERE id = ?').bind(id).run();
+    return json({ ok: true });
+  }
+  throw new HttpError(404, 'Not found');
+}
+
+// ---------------------------------------------------------------------
 // API router
 // ---------------------------------------------------------------------
-async function handleApi(request, env) {
+async function handleApi(request, env, ctx) {
   const url = new URL(request.url);
   const parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
   const db = env.DB;
@@ -1138,6 +1459,7 @@ async function handleApi(request, env) {
   // Changes must come from the app itself (blocks other websites from sending requests in your name)
   if (request.method !== 'GET' && request.headers.get('x-stock-app') !== '1') throw new HttpError(403, 'Request refused');
 
+  if (parts[0] === 'shop') return handleShop(request, db, parts, url, env, ctx);
   const user = await currentUser(db, request);
   if (parts[0] === 'auth') return handleAuth(request, db, parts, user);
   if (!user) throw new HttpError(401, 'Please sign in');
@@ -1155,6 +1477,8 @@ async function handleApi(request, env) {
     case 'orders': return handleOrders(request, db, parts, who);
     case 'shipments': return handleShipments(request, db, parts, who);
     case 'counts': return handleCounts(request, db, parts, who);
+    case 'requests': return handleRequests(request, db, parts, who);
+    case 'push': return handlePush(request, db, parts, user, url);
     case 'reports':
       if (parts[1] === 'moves' && request.method === 'GET') return reportMoves(db, url);
       throw new HttpError(404, 'Not found');
@@ -1170,11 +1494,11 @@ async function handleApi(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
       try {
-        return await handleApi(request, env);
+        return await handleApi(request, env, ctx);
       } catch (err) {
         if (err instanceof HttpError) return json({ error: err.message, ...(err.extra || {}) }, err.status);
         if (err instanceof SyntaxError) return json({ error: 'Bad request' }, 400);

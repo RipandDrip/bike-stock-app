@@ -963,3 +963,27 @@ table.rep tfoot td { border-top: 2px solid var(--ink); }
   .info { border: 1px solid #999; box-shadow: none; }
   .rep-wrap { overflow: visible; }
 }
+
+/* ---------- stage 7: shop requests ---------- */
+.badge { display: inline-block; min-width: 1.5em; padding: 0 .4em; margin-left: .2em; border-radius: 999px; background: #c0271d; color: #fff;
+  font: 700 12px/1.5em 'DM Sans', sans-serif; text-align: center; vertical-align: middle; font-style: normal; text-transform: none; }
+.ok-t { color: #2e8540; font-weight: 700; }
+:root[data-theme="dark"] .ok-t { color: #7fd18b; }
+.linkrow { display: flex; gap: 10px; align-items: center; margin: 8px 0 16px; }
+.linkrow input { flex: 1; min-width: 0; }
+.pinrow { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
+.pinrow label { flex: 1 1 220px; margin: 0; }
+.shop-who { flex: 1; display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; font-size: 17px; }
+.shop-page .top { gap: 12px; }
+.shop-v { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px dashed var(--muted); }
+.shop-v:last-child { border-bottom: 0; }
+.qty { display: flex; align-items: center; gap: 6px; flex: none; }
+.qty input { width: 64px; text-align: center; padding-left: 4px; padding-right: 4px; }
+.qty .x { width: 38px; height: 38px; border-radius: 50%; border: 2px solid var(--ink); background: var(--yellow); color: var(--k); font-weight: 700; font-size: 20px; cursor: pointer; }
+.shop-list .card:hover { transform: rotate(var(--r)); box-shadow: 5px 5px 0 var(--ink); }
+.shop-list .head { cursor: default; }
+.basket-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--panel); border-top: 3px solid var(--ink); font-weight: 700; }
+.basket-bar[hidden] { display: none; }
+.shop-page main { padding-bottom: 90px; }
+.shop-page .vt input[type=number] { width: 70px; }

@@ -893,8 +893,13 @@ function printOrder(o) {
 }
 
 // ===================== SEND TO SHOP =====================
-async function pageSend() {
-  app.innerHTML = `<h1>${t('Send to shop')}</h1><div id="form"><p class="note">${t('Loading…')}</p></div>
+async function pageSend(tab) {
+  const cur = tab === 'requests' ? 'requests' : 'send';
+  const nNew = BADGE.n;
+  app.innerHTML = `<h1>${t('Send to shop')}</h1>${tabsHtml('send', [['send', t('Send to shop')], ['requests', t('Shop requests') + (nNew ? ` <span class="badge">${nNew}</span>` : '')]], cur)}<div id="send-body"></div>`;
+  const el = document.getElementById('send-body');
+  if (cur === 'requests') return pageRequests(el);
+  el.innerHTML = `<div id="form"><p class="note">${t('Loading…')}</p></div>
     <h2 class="hist-h" style="margin-top:26px">${t('Recently sent')}</h2><ul class="list" id="list"></ul>`;
   const formEl = document.getElementById('form'), listEl = document.getElementById('list');
   try { await Promise.all([loadParts(), api('settings').then((s) => { SETTINGS = s; })]); } catch (e) { formEl.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
@@ -936,7 +941,7 @@ async function pageSend() {
       const r = await api('shipments', { method: 'POST', body: { shop, sent_on: f.elements.date.value, note: f.elements.note.value, confirm,
         lines: lines.map((l) => ({ variant_id: l.variant_id, qty: Number(l.qty) })) } });
       toast(t('{n} sent to {s}', { n: sendNo(r.ship_no), s: SETTINGS.shops[shop] }));
-      pageSend();
+      pageSend('send');
     } catch (e) {
       if (e.status === 409) {
         warn.innerHTML = `<div class="info"><h3>${t('Not enough in stock')}</h3><ul>${e.data.short.map((x) => `<li>${esc(x.sku)} ${esc(x.name)}: ${t('stock {s}, sending {q}', { s: x.stock, q: x.qty })}</li>`).join('')}</ul>
@@ -958,6 +963,115 @@ async function pageSend() {
     listEl.onclick = (ev) => { const h = ev.target.closest('.head'); if (!h) return; const d = h.nextElementSibling; d.hidden = !d.hidden; h.setAttribute('aria-expanded', String(!d.hidden)); };
   } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
 }
+
+// ===================== SHOP REQUESTS (sent from the shop page) =====================
+const reqNo = (n) => 'REQ-' + String(n).padStart(4, '0');
+async function pageRequests(el) {
+  el.innerHTML = `<p class="note">${t('Loading…')}</p>`;
+  let list;
+  try { [list] = await Promise.all([api('requests'), loadParts(), api('settings').then((s) => { SETTINGS = s; })]); } catch (e) { el.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  const fresh = list.filter((r) => r.status === 'new'), done = list.filter((r) => r.status !== 'new');
+  el.innerHTML = `<p class="note">${t('Requests the shops send from the shop page. Check the quantities, then send them: they become a normal "Sent to shop".')}</p>
+    <ul class="list" id="req-new">${fresh.length ? '' : `<li class="empty">${t('No new requests.')}</li>`}</ul>
+    <h2 class="hist-h" style="margin-top:26px">${t('Earlier requests')}</h2>
+    <ul class="list" id="req-done">${done.length ? done.map(doneCard).join('') : `<li class="empty">${t('None yet.')}</li>`}</ul>`;
+  const newEl = el.querySelector('#req-new');
+  for (const r of fresh) {
+    const li = document.createElement('li');
+    li.className = 'card open';
+    newEl.appendChild(li);
+    requestCard(li, r, () => { refreshBadge(); pageSend('requests'); });
+  }
+  el.querySelector('#req-done').onclick = (ev) => { const h = ev.target.closest('.head'); if (!h) return; const d = h.nextElementSibling; d.hidden = !d.hidden; h.setAttribute('aria-expanded', String(!d.hidden)); };
+}
+function reqTitle(r) {
+  return `${reqNo(r.req_no)} · ${esc(r.shop)} · ${esc(niceDateTime(r.created_at))}${r.staff_name ? ' · ' + esc(r.staff_name) : ''}`;
+}
+function doneCard(r) {
+  const status = r.status === 'sent' ? `<span class="ok-t">${t('Sent as {n}', { n: r.ship_no ? sendNo(r.ship_no) : '' })}</span>` : `<span class="neg">${t('Declined')}</span>`;
+  const sent = Object.fromEntries((r.sent || []).map((l) => [l.variant_id, l.qty]));
+  const ids = [...new Set([...r.lines.map((l) => l.variant_id), ...(r.sent || []).map((l) => l.variant_id)])];
+  const byId = Object.fromEntries([...(r.sent || []), ...r.lines].map((l) => [l.variant_id, l]));
+  const asked = Object.fromEntries(r.lines.map((l) => [l.variant_id, l.qty]));
+  return `<li class="card"><div class="head" tabindex="0" role="button" aria-expanded="false"><div>
+    <div class="title">${reqTitle(r)}</div>
+    <div class="sub">${status}${r.reply ? ' · ' + esc(r.reply) : ''}</div></div></div>
+    <div class="details" hidden>${r.note ? `<p><b>${t('Shop note')}:</b> ${esc(r.note)}</p>` : ''}
+      <table class="vt"><thead><tr><th>${t('Part')}</th><th class="num">${t('Asked')}</th>${r.status === 'sent' ? `<th class="num">${t('Sent')}</th>` : ''}</tr></thead>
+      <tbody>${ids.map((id) => `<tr><td>${esc(lineName(byId[id]))}<br><small class="note">${esc(byId[id].sku)}</small></td><td class="num">${asked[id] || 0}</td>
+        ${r.status === 'sent' ? `<td class="num${(sent[id] || 0) !== (asked[id] || 0) ? ' neg' : ''}">${sent[id] || 0}</td>` : ''}</tr>`).join('')}</tbody></table></div></li>`;
+}
+function requestCard(li, r, done) {
+  let lines = r.lines.map((l) => ({ variant_id: l.variant_id, asked: l.qty, qty: String(l.qty), label: lineName(l), sku: l.sku, stock: l.stock }));
+  li.innerHTML = `<div class="head"><div><div class="title">${reqTitle(r)}</div>
+      <div class="sub">${t('{n} parts asked for', { n: r.lines.length })}${r.note ? ' · ' + esc(r.note) : ''}</div></div></div>
+    <div class="details"><form novalidate>
+      <table class="vt"><thead><tr><th>${t('Part')}</th><th class="num">${t('In stock')}</th><th class="num">${t('Asked')}</th><th class="num">${t('Send')}</th><th></th></tr></thead><tbody data-lines></tbody></table>
+      ${pickerHtml()}
+      <div class="row2"><label>${t('Date')}<input name="date" type="date" value="${todayIso()}"></label>
+        <label>${t('Note for the shop (optional)')}<input name="note" type="text" maxlength="450"></label></div>
+      <div data-warn></div>
+      <div class="actions"><button type="submit" class="ybox small">${t('Send – take out of stock')}</button>
+        <button type="button" class="btn-plain" data-act="decline">${t('Decline')}</button></div>
+    </form></div>`;
+  const f = li.querySelector('form'), body = f.querySelector('[data-lines]'), warn = f.querySelector('[data-warn]');
+  function draw() {
+    body.innerHTML = lines.map((l, i) => `<tr><td>${esc(l.label)}<br><small class="note">${esc(l.sku)}</small></td>
+      <td class="num${l.stock < (Number(l.qty) || 0) ? ' neg' : ''}">${l.stock}</td><td class="num">${l.asked ?? '–'}</td>
+      <td class="num"><input type="number" inputmode="numeric" min="0" step="1" value="${esc(l.qty)}" data-i="${i}" aria-label="${esc(t('Send'))}"></td>
+      <td>${l.asked === null ? `<button type="button" class="x" data-del="${i}" aria-label="${esc(t('Remove'))}">×</button>` : ''}</td></tr>`).join('');
+    warn.innerHTML = '';
+  }
+  draw();
+  wirePicker(f, (v) => {
+    if (lines.some((l) => l.variant_id === v.id)) return toast(t('Already on the list'));
+    lines.push({ variant_id: v.id, asked: null, qty: '', label: v.label, sku: v.sku, stock: v.stock });
+    draw();
+    body.querySelector(`[data-i="${lines.length - 1}"]`).focus();
+  });
+  body.addEventListener('input', (ev) => { const i = ev.target.dataset.i; if (i !== undefined) { lines[i].qty = ev.target.value; ev.target.closest('tr').children[1].classList.toggle('neg', lines[i].stock < (Number(lines[i].qty) || 0)); warn.innerHTML = ''; } });
+  body.addEventListener('click', (ev) => { const d = ev.target.closest('[data-del]'); if (d) { lines.splice(Number(d.dataset.del), 1); draw(); } });
+  async function send(confirm) {
+    const out = lines.filter((l) => String(l.qty).trim() !== '' && Number(l.qty) !== 0).map((l) => ({ variant_id: l.variant_id, qty: Number(l.qty) }));
+    if (!out.length) return toast(t('Nothing to send. To refuse the whole request, press Decline.'));
+    try {
+      const res = await api(`requests/${r.id}/send`, { method: 'POST', body: { sent_on: f.elements.date.value, note: f.elements.note.value, confirm, lines: out } });
+      toast(t('{n} sent to {s}', { n: sendNo(res.ship_no), s: r.shop }));
+      done();
+    } catch (e) {
+      if (e.status === 409 && e.data.short) {
+        warn.innerHTML = `<div class="info"><h3>${t('Not enough in stock')}</h3><ul>${e.data.short.map((x) => `<li>${esc(x.sku)} ${esc(x.name)}: ${t('stock {s}, sending {q}', { s: x.stock, q: x.qty })}</li>`).join('')}</ul>
+          <div class="actions"><button type="button" class="ybox small" data-act="yes">${t('Yes, send anyway')}</button></div></div>`;
+        warn.querySelector('[data-act=yes]').onclick = () => send(true);
+      } else toast(e.message);
+    }
+  }
+  f.onsubmit = (ev) => { ev.preventDefault(); send(false); };
+  f.querySelector('[data-act=decline]').onclick = () => {
+    warn.innerHTML = `<div class="info"><h3>${t('Decline this request?')}</h3>
+      <label>${t('Reason for the shop (optional)')}<input type="text" maxlength="500" data-reply></label>
+      <div class="actions"><button type="button" class="ybox small white" data-act="yes">${t('Yes, decline')}</button></div></div>`;
+    deskFocus(warn.querySelector('[data-reply]'));
+    warn.querySelector('[data-act=yes]').onclick = async () => {
+      try { await api(`requests/${r.id}/decline`, { method: 'POST', body: { reply: warn.querySelector('[data-reply]').value } }); toast(t('Request declined')); done(); } catch (e) { toast(e.message); }
+    };
+  };
+}
+
+// Number of new shop requests: badge on "Send" in the menu, on the menu tile and on the app icon
+const BADGE = { n: 0, timer: null };
+async function refreshBadge() {
+  if (!ME) return;
+  try { BADGE.n = (await api('requests/summary')).new || 0; } catch (e) { return; }
+  const a = nav.querySelector('a[data-page="send"]');
+  a.textContent = t(a.dataset.label);
+  if (BADGE.n) a.insertAdjacentHTML('beforeend', ` <span class="badge">${BADGE.n}</span>`);
+  const tile = document.querySelector('.menu-grid a[href="#/send"] b');
+  if (tile) tile.innerHTML = esc(t('Send to shop')) + (BADGE.n ? ` <span class="badge">${BADGE.n}</span>` : '');
+  if (navigator.setAppBadge) (BADGE.n ? navigator.setAppBadge(BADGE.n) : navigator.clearAppBadge()).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshBadge(); });
+setInterval(() => { if (document.visibilityState === 'visible') refreshBadge(); }, 60000);
 
 // ===================== STOCK COUNTS =====================
 const countNo = (n) => 'COUNT-' + String(n).padStart(4, '0');
@@ -1443,6 +1557,85 @@ async function shopSettings(el) {
     ev.preventDefault();
     try { SETTINGS = await api('settings', { method: 'PUT', body: { shops: [f.elements.s1.value, f.elements.s2.value] } }); toast(t('Saved')); } catch (e) { toast(e.message); }
   };
+  shopPageSettings(el);
+  pushSettings(el);
+}
+
+// Shop request page: link + a PIN per shop
+async function shopPageSettings(el) {
+  const box = document.createElement('div');
+  box.className = 'panel';
+  el.appendChild(box);
+  const link = new URL('shop', location.href.split('#')[0]).href;
+  let st;
+  try { st = await fetch('api/shop/state').then((r) => r.json()); } catch (e) { st = { pins_set: [false, false] }; }
+  box.innerHTML = `<h2>${t('Shop request page')}</h2>
+    <p class="note">${t('Send this link to the shops. Staff pick their shop, type its PIN, and can then see parts and stock and send you requests.')}</p>
+    <div class="linkrow"><input type="text" readonly value="${esc(link)}" data-link><button type="button" class="btn-plain" data-act="copy">${t('Copy link')}</button></div>
+    ${SETTINGS.shops.map((n, i) => `<form class="pinrow" data-shop="${i}" novalidate>
+      <label>${t('PIN for {s}', { s: esc(n) })} <small class="note">${st.pins_set?.[i] ? t('(set)') : t('(not set yet)')}</small>
+        <input name="pin" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="${esc(t('4 to 8 numbers'))}"></label>
+      <button type="submit" class="ybox small">${st.pins_set?.[i] ? t('Change PIN') : t('Set PIN')}</button></form>`).join('')}
+    <p class="note">${t('Changing a PIN signs that shop out on every phone. 5 wrong PINs lock that shop out for an hour.')}</p>`;
+  box.querySelector('[data-act=copy]').onclick = async () => {
+    try { await navigator.clipboard.writeText(link); toast(t('Link copied')); } catch (e) { box.querySelector('[data-link]').select(); }
+  };
+  box.querySelectorAll('form.pinrow').forEach((f) => {
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        await api('requests/pins', { method: 'PUT', body: { shop: Number(f.dataset.shop), pin: f.elements.pin.value } });
+        toast(t('PIN saved'));
+        box.remove(); shopPageSettings(el);
+        const pushBox = el.querySelector('[data-push]'); if (pushBox) el.appendChild(pushBox);
+      } catch (e) { toast(e.message); }
+    };
+  });
+}
+
+// Phone notifications for new shop requests (this device)
+const b64ToBytes = (s) => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+async function pushSettings(el) {
+  const box = document.createElement('div');
+  box.className = 'panel';
+  box.dataset.push = '1';
+  el.appendChild(box);
+  const ok = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  let sub = null;
+  if (ok) { try { const reg = await navigator.serviceWorker.ready; sub = await reg.pushManager.getSubscription(); } catch (e) { sub = null; } }
+  const blocked = ok && Notification.permission === 'denied';
+  box.innerHTML = `<h2>${t('Phone notifications')}</h2>
+    <p class="note">${t('Get a notification on this device when a shop sends a request. Turn it on separately on each phone or PC you use.')}</p>
+    ${!ok ? `<p class="note">${t("This browser can't show notifications. On Android, use Chrome.")}</p>`
+      : blocked ? `<p class="note">${t('Notifications are blocked for this app. In Chrome: tap the icon left of the address › Permissions › Notifications › Allow. Then come back here.')}</p>`
+      : `<p><b>${sub ? t('On for this device') : t('Off for this device')}</b></p>
+        <div class="actions">${sub ? `<button type="button" class="ybox small" data-act="test">${t('Send a test')}</button><button type="button" class="btn-plain" data-act="off">${t('Turn off')}</button>`
+          : `<button type="button" class="ybox small" data-act="on">${t('Turn on notifications')}</button>`}</div>`}`;
+  box.onclick = async (ev) => {
+    const act = ev.target.dataset.act;
+    if (!act) return;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      if (act === 'on') {
+        if (await Notification.requestPermission() !== 'granted') { toast(t('Notifications were not allowed')); }
+        else {
+          const { key } = await api('push/key');
+          const s2 = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+          await api('push/subscribe', { method: 'POST', body: { endpoint: s2.endpoint } });
+          toast(t('Notifications on'));
+        }
+      } else if (act === 'off') {
+        const s2 = await reg.pushManager.getSubscription();
+        if (s2) { await api('push/unsubscribe', { method: 'POST', body: { endpoint: s2.endpoint } }).catch(() => {}); await s2.unsubscribe(); }
+        toast(t('Notifications off'));
+      } else if (act === 'test') {
+        const r = await api('push/test', { method: 'POST', body: {} });
+        toast(r.sent ? t('Test sent. It should arrive in a few seconds.') : t('The test could not be sent. Turn notifications off and on again.'));
+        return;
+      }
+    } catch (e) { toast(e.message || t('Something went wrong')); }
+    box.remove(); pushSettings(el);
+  };
 }
 
 function backupSettings(el) {
@@ -1609,6 +1802,7 @@ function showLang() {
   langBtn.textContent = LANG === 'pt' ? 'EN' : 'PT-BR';
   langBtn.title = LANG === 'pt' ? 'Switch to English' : 'Mudar para português';
   nav.querySelectorAll('a[data-page]').forEach((a) => { a.textContent = t(a.dataset.label); });
+  if (typeof BADGE !== 'undefined' && BADGE.n) nav.querySelector('a[data-page="send"]').insertAdjacentHTML('beforeend', ` <span class="badge">${BADGE.n}</span>`);
 }
 langBtn.addEventListener('click', () => {
   LANG = LANG === 'pt' ? 'en' : 'pt';
@@ -1628,11 +1822,12 @@ function route() {
   if (page === 'parts') pageParts();
   else if (page === 'categories') pageCategories();
   else if (page === 'orders') pageOrders();
-  else if (page === 'send') pageSend();
+  else if (page === 'send') pageSend(sub);
   else if (page === 'counts') pageCounts(sub);
   else if (page === 'reports') pageReports(sub);
   else if (page === 'settings') pageSettings(sub);
   else pageMenu();
+  refreshBadge();
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
