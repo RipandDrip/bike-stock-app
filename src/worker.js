@@ -32,7 +32,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '1';
+const SCHEMA_VERSION = '2';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -71,6 +71,24 @@ async function ensureSchema(db) {
       cost_pence INTEGER, shop TEXT, ref_id TEXT, reason TEXT, note TEXT, at TEXT NOT NULL, who TEXT, created_at TEXT NOT NULL)`),
     db.prepare('CREATE INDEX IF NOT EXISTS moves_variant ON moves (variant_id)'),
     db.prepare('CREATE INDEX IF NOT EXISTS moves_at ON moves (at)'),
+    // Orders (placed outside the app; recorded here to track them) and their lines
+    db.prepare(`CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, order_no INTEGER NOT NULL UNIQUE, ordered_on TEXT NOT NULL, note TEXT,
+      closed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS order_lines (id TEXT PRIMARY KEY, order_id TEXT NOT NULL, variant_id TEXT NOT NULL, qty INTEGER NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)`),
+    db.prepare('CREATE INDEX IF NOT EXISTS order_lines_order ON order_lines (order_id)'),
+    // A delivery against an order (one order can arrive in several deliveries). Its moves have batch_id = delivery id, ref_id = order line id
+    db.prepare(`CREATE TABLE IF NOT EXISTS deliveries (id TEXT PRIMARY KEY, order_id TEXT NOT NULL, received_on TEXT NOT NULL, note TEXT, who TEXT,
+      created_at TEXT NOT NULL)`),
+    // Stock sent to a shop. Its moves have batch_id = shipment id
+    db.prepare(`CREATE TABLE IF NOT EXISTS shipments (id TEXT PRIMARY KEY, ship_no INTEGER NOT NULL UNIQUE, shop TEXT NOT NULL, sent_on TEXT NOT NULL,
+      note TEXT, who TEXT, created_at TEXT NOT NULL)`),
+  ]);
+  // Version 2: moves belong to a delivery / shipment / count
+  try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
+  await db.batch([
+    db.prepare('CREATE INDEX IF NOT EXISTS moves_batch ON moves (batch_id)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS moves_ref ON moves (ref_id)'),
     db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?)").bind(SCHEMA_VERSION),
   ]);
 }
@@ -442,9 +460,9 @@ async function nextFreeId(db, cat) {
   return null;
 }
 function moveStmt(db, m, who, now) {
-  return db.prepare(`INSERT INTO moves (id, variant_id, type, qty, cost_pence, shop, ref_id, reason, note, at, who, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(m.id || crypto.randomUUID(), m.variant_id, m.type, m.qty, m.cost_pence ?? null, m.shop || null, m.ref_id || null,
+  return db.prepare(`INSERT INTO moves (id, variant_id, type, qty, cost_pence, shop, ref_id, batch_id, reason, note, at, who, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(m.id || crypto.randomUUID(), m.variant_id, m.type, m.qty, m.cost_pence ?? null, m.shop || null, m.ref_id || null, m.batch_id || null,
       m.reason || null, m.note || null, m.at || now, who, now);
 }
 
@@ -716,6 +734,205 @@ async function handleMoves(request, db, parts, who) {
   return json({ ok: true, stock: stock + qty }, 201);
 }
 
+// ---------------------------------------------------------------------
+// Orders – placed outside the app (by the boss); recorded here only to track them, then received in one or more deliveries.
+// GET  /api/orders                         all orders with lines, received so far and deliveries
+// POST /api/orders                         { ordered_on, note, lines: [{ variant_id, qty }] }
+// PUT  /api/orders/<id>                    same body; lines can carry their id. A line with deliveries can't be removed
+// POST /api/orders/<id>/close|reopen       close = "the rest isn't coming"
+// POST /api/orders/<id>/archive            only if nothing was received
+// POST /api/orders/<id>/deliveries         { received_on, note, lines: [{ line_id, qty }] } → "received" moves (only these add stock)
+// ---------------------------------------------------------------------
+const MAX_LINES = 80;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function cleanDate(v, what) {
+  const s = String(v || '').trim();
+  if (!DATE_RE.test(s) || Number.isNaN(Date.parse(s + 'T00:00:00Z'))) throw new HttpError(400, `${what} looks wrong`);
+  return s;
+}
+// A movement on a chosen date: now if it's today (UK), otherwise midday that day
+function atFor(date) {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+  return date === today ? new Date().toISOString() : `${date}T12:00:00.000Z`;
+}
+// Variants with their part's cost, for a list of ids (one query)
+async function variantsByIds(db, ids) {
+  const uniq = [...new Set(ids)];
+  if (!uniq.length) return {};
+  if (uniq.length > 95) throw new HttpError(400, 'Too many lines');
+  const { results } = await db.prepare(`SELECT v.*, p.part_no, p.name, p.cost_pence AS part_cost, p.deleted AS part_deleted,
+      (SELECT COALESCE(SUM(qty), 0) FROM moves m WHERE m.variant_id = v.id) AS stock
+    FROM variants v JOIN parts p ON p.id = v.part_id WHERE v.id IN (${uniq.map(() => '?').join(',')})`).bind(...uniq).all();
+  return Object.fromEntries(results.map((r) => [r.id, r]));
+}
+function cleanLines(lines, key = 'variant_id') {
+  if (!Array.isArray(lines) || !lines.length) throw new HttpError(400, 'Add at least one part');
+  if (lines.length > MAX_LINES) throw new HttpError(400, `At most ${MAX_LINES} lines`);
+  return lines.map((l) => ({ id: l.id && UUID_RE.test(l.id) ? l.id : null, [key]: uuid(l[key], 'Part'), qty: wholeNumber(l.qty, 'Quantity', { min: 1 }) }));
+}
+async function listOrders(db) {
+  const [o, l, r, d] = await db.batch([
+    db.prepare('SELECT * FROM orders ORDER BY order_no DESC'),
+    db.prepare(`SELECT ol.*, v.sku, v.colour, v.used, p.part_no, p.name, p.order_name, p.id AS part_id FROM order_lines ol
+      JOIN variants v ON v.id = ol.variant_id JOIN parts p ON p.id = v.part_id WHERE ol.deleted = 0 ORDER BY CAST(p.part_no AS INTEGER), v.colour`),
+    db.prepare("SELECT ref_id, SUM(qty) AS got FROM moves WHERE type = 'received' GROUP BY ref_id"),
+    db.prepare(`SELECT d.*, (SELECT COALESCE(SUM(qty), 0) FROM moves m WHERE m.batch_id = d.id) AS units FROM deliveries d ORDER BY d.received_on, d.created_at`),
+  ]);
+  const got = Object.fromEntries(r.results.map((x) => [x.ref_id, x.got]));
+  const lines = {}, dels = {};
+  for (const x of l.results) (lines[x.order_id] ||= []).push({ ...x, received: got[x.id] || 0 });
+  for (const x of d.results) (dels[x.order_id] ||= []).push(x);
+  return o.results.map((x) => {
+    const ls = lines[x.id] || [];
+    const ordered = ls.reduce((a, y) => a + y.qty, 0), received = ls.reduce((a, y) => a + y.received, 0);
+    const due = ls.reduce((a, y) => a + Math.max(0, y.qty - y.received), 0);
+    const status = x.deleted ? 'archived' : !received ? (x.closed ? 'closed' : 'open') : due === 0 ? 'received' : x.closed ? 'closed' : 'part';
+    return { ...x, lines: ls, deliveries: dels[x.id] || [], ordered, received, due, status };
+  });
+}
+async function handleOrders(request, db, parts, who) {
+  const now = new Date().toISOString();
+  if (parts.length === 1 && request.method === 'GET') return json(await listOrders(db));
+  if (parts.length === 1 && request.method === 'POST') {
+    const body = await request.json();
+    const date = cleanDate(body.ordered_on, 'Order date');
+    const note = text(body.note, 'Note', 500);
+    const lines = cleanLines(body.lines);
+    const vs = await variantsByIds(db, lines.map((l) => l.variant_id));
+    for (const l of lines) if (!vs[l.variant_id] || vs[l.variant_id].deleted || vs[l.variant_id].part_deleted) throw new HttpError(400, 'A part on this order is archived or missing');
+    if (new Set(lines.map((l) => l.variant_id)).size !== lines.length) throw new HttpError(400, 'The same part is on the order twice');
+    const id = crypto.randomUUID();
+    const max = await db.prepare('SELECT COALESCE(MAX(order_no), 0) AS m FROM orders').first();
+    const no = max.m + 1;
+    await db.batch([
+      db.prepare('INSERT INTO orders (id, order_no, ordered_on, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').bind(id, no, date, note, now, now),
+      ...lines.map((l) => db.prepare('INSERT INTO order_lines (id, order_id, variant_id, qty, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), id, l.variant_id, l.qty, now, now)),
+      logStmt(db, who, 'orders', id, 'add', { order_no: no, ordered_on: date, lines: lines.map((l) => ({ sku: vs[l.variant_id].sku, qty: l.qty })) }),
+    ]);
+    return json({ ok: true, id, order_no: no }, 201);
+  }
+  const id = uuid(parts[1], 'Order');
+  const order = await db.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
+  if (!order) throw new HttpError(404, 'Order not found');
+  const { results: oldLines } = await db.prepare(`SELECT ol.*, (SELECT COALESCE(SUM(qty), 0) FROM moves m WHERE m.ref_id = ol.id AND m.type = 'received') AS got
+    FROM order_lines ol WHERE ol.order_id = ? AND ol.deleted = 0`).bind(id).all();
+
+  if (parts.length === 2 && request.method === 'PUT') {
+    if (order.deleted) throw new HttpError(400, 'This order is archived');
+    const body = await request.json();
+    const date = cleanDate(body.ordered_on, 'Order date');
+    const note = text(body.note, 'Note', 500);
+    const lines = cleanLines(body.lines);
+    if (new Set(lines.map((l) => l.variant_id)).size !== lines.length) throw new HttpError(400, 'The same part is on the order twice');
+    const vs = await variantsByIds(db, lines.map((l) => l.variant_id));
+    const stmts = [db.prepare('UPDATE orders SET ordered_on = ?, note = ?, updated_at = ? WHERE id = ?').bind(date, note, now, id)];
+    const keep = new Set();
+    for (const l of lines) {
+      const old = l.id && oldLines.find((x) => x.id === l.id);
+      if (old) {
+        keep.add(old.id);
+        if (old.variant_id !== l.variant_id) throw new HttpError(400, 'Bad request');
+        if (old.qty !== l.qty) stmts.push(db.prepare('UPDATE order_lines SET qty = ?, updated_at = ? WHERE id = ?').bind(l.qty, now, old.id));
+      } else {
+        const v = vs[l.variant_id];
+        if (!v || v.deleted || v.part_deleted) throw new HttpError(400, 'A part on this order is archived or missing');
+        if (oldLines.some((x) => x.variant_id === l.variant_id)) throw new HttpError(400, 'The same part is on the order twice');
+        stmts.push(db.prepare('INSERT INTO order_lines (id, order_id, variant_id, qty, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .bind(crypto.randomUUID(), id, l.variant_id, l.qty, now, now));
+      }
+    }
+    for (const old of oldLines) {
+      if (keep.has(old.id)) continue;
+      if (old.got) throw new HttpError(400, 'A line that has deliveries can\'t be removed');
+      stmts.push(db.prepare('UPDATE order_lines SET deleted = 1, updated_at = ? WHERE id = ?').bind(now, old.id));
+    }
+    stmts.push(logStmt(db, who, 'orders', id, 'edit', { order_no: order.order_no, ordered_on: date, lines: lines.map((l) => ({ sku: vs[l.variant_id]?.sku, qty: l.qty })) }));
+    await db.batch(stmts);
+    return json({ ok: true });
+  }
+  if (parts.length === 3 && request.method === 'POST' && ['close', 'reopen', 'archive', 'restore'].includes(parts[2])) {
+    const act = parts[2];
+    if (act === 'archive' && oldLines.some((l) => l.got)) throw new HttpError(400, 'This order has deliveries, so it can\'t be archived. Close it instead');
+    const sql = { close: 'closed = 1', reopen: 'closed = 0', archive: 'deleted = 1', restore: 'deleted = 0' }[act];
+    await db.batch([
+      db.prepare(`UPDATE orders SET ${sql}, updated_at = ? WHERE id = ?`).bind(now, id),
+      logStmt(db, who, 'orders', id, act, { order_no: order.order_no }),
+    ]);
+    return json({ ok: true });
+  }
+  if (parts.length === 3 && parts[2] === 'deliveries' && request.method === 'POST') {
+    if (order.deleted) throw new HttpError(400, 'This order is archived');
+    const body = await request.json();
+    const date = cleanDate(body.received_on, 'Delivery date');
+    const note = text(body.note, 'Note', 500);
+    const got = (Array.isArray(body.lines) ? body.lines : []).filter((l) => l && l.qty !== '' && l.qty !== null && Number(l.qty) !== 0)
+      .map((l) => ({ line_id: uuid(l.line_id, 'Line'), qty: wholeNumber(l.qty, 'Quantity received', { min: 1 }) }));
+    if (!got.length) throw new HttpError(400, 'Enter how many arrived for at least one line');
+    const vs = await variantsByIds(db, oldLines.map((l) => l.variant_id));
+    const did = crypto.randomUUID();
+    const at = atFor(date);
+    const stmts = [db.prepare('INSERT INTO deliveries (id, order_id, received_on, note, who, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(did, id, date, note, who, now)];
+    for (const g of got) {
+      const line = oldLines.find((l) => l.id === g.line_id);
+      if (!line) throw new HttpError(400, 'That line is not on this order');
+      const v = vs[line.variant_id];
+      stmts.push(moveStmt(db, { variant_id: line.variant_id, type: 'received', qty: g.qty, cost_pence: v.cost_pence ?? v.part_cost,
+        ref_id: line.id, batch_id: did, note: `ORD-${String(order.order_no).padStart(4, '0')}`, at }, who, now));
+    }
+    stmts.push(logStmt(db, who, 'deliveries', did, 'delivery received', { order_id: id, order_no: order.order_no, received_on: date,
+      lines: got.map((g) => ({ sku: vs[oldLines.find((l) => l.id === g.line_id).variant_id].sku, qty: g.qty })) }));
+    await db.batch(stmts);
+    return json({ ok: true, id: did }, 201);
+  }
+  throw new HttpError(404, 'Not found');
+}
+
+// ---------------------------------------------------------------------
+// Sent to shop – GET /api/shipments · POST /api/shipments { shop: 0|1, sent_on, note, lines: [{ variant_id, qty }], confirm }
+// Takes stock out ("sent" moves). Parts never come back from shops.
+// ---------------------------------------------------------------------
+async function handleShipments(request, db, parts, who) {
+  const now = new Date().toISOString();
+  if (parts.length === 1 && request.method === 'GET') {
+    const [s, m] = await db.batch([
+      db.prepare('SELECT * FROM shipments ORDER BY ship_no DESC LIMIT 100'),
+      db.prepare(`SELECT m.batch_id, m.qty, m.cost_pence, v.sku, v.colour, v.used, p.part_no, p.name FROM moves m JOIN variants v ON v.id = m.variant_id
+        JOIN parts p ON p.id = v.part_id WHERE m.type = 'sent' AND m.batch_id IN (SELECT id FROM shipments ORDER BY ship_no DESC LIMIT 100)`),
+    ]);
+    const lines = {};
+    for (const x of m.results) (lines[x.batch_id] ||= []).push(x);
+    return json(s.results.map((x) => ({ ...x, lines: lines[x.id] || [] })));
+  }
+  if (parts.length === 1 && request.method === 'POST') {
+    const body = await request.json();
+    const settings = await getSettings(db);
+    const shopIx = Number(body.shop);
+    if (![0, 1].includes(shopIx)) throw new HttpError(400, 'Choose the shop');
+    const shop = settings.shops[shopIx];
+    const date = cleanDate(body.sent_on, 'Date');
+    const note = text(body.note, 'Note', 500);
+    const lines = cleanLines(body.lines);
+    if (new Set(lines.map((l) => l.variant_id)).size !== lines.length) throw new HttpError(400, 'The same part is listed twice');
+    const vs = await variantsByIds(db, lines.map((l) => l.variant_id));
+    for (const l of lines) if (!vs[l.variant_id] || vs[l.variant_id].deleted || vs[l.variant_id].part_deleted) throw new HttpError(400, 'A part on this list is archived or missing');
+    const short = lines.filter((l) => vs[l.variant_id].stock - l.qty < 0)
+      .map((l) => ({ sku: vs[l.variant_id].sku, name: vs[l.variant_id].name, stock: vs[l.variant_id].stock, qty: l.qty }));
+    if (short.length && !body.confirm) throw new HttpError(409, 'This takes stock below zero', { short });
+    const sid = crypto.randomUUID();
+    const max = await db.prepare('SELECT COALESCE(MAX(ship_no), 0) AS m FROM shipments').first();
+    const at = atFor(date);
+    await db.batch([
+      db.prepare('INSERT INTO shipments (id, ship_no, shop, sent_on, note, who, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(sid, max.m + 1, shop, date, note, who, now),
+      ...lines.map((l) => moveStmt(db, { variant_id: l.variant_id, type: 'sent', qty: -l.qty, cost_pence: vs[l.variant_id].cost_pence ?? vs[l.variant_id].part_cost,
+        shop, batch_id: sid, note: `SEND-${String(max.m + 1).padStart(4, '0')}`, at }, who, now)),
+      logStmt(db, who, 'shipments', sid, 'sent to shop', { ship_no: max.m + 1, shop, sent_on: date, lines: lines.map((l) => ({ sku: vs[l.variant_id].sku, qty: l.qty })) }),
+    ]);
+    return json({ ok: true, id: sid, ship_no: max.m + 1 }, 201);
+  }
+  throw new HttpError(404, 'Not found');
+}
+
 // One part's movements, newest first: GET /api/parts/<id>/moves
 async function partMoves(db, id) {
   const { results } = await db.prepare(`SELECT m.*, v.sku, v.colour, v.used FROM moves m JOIN variants v ON v.id = m.variant_id
@@ -807,6 +1024,8 @@ async function handleApi(request, env) {
     case 'variants': return handleVariants(request, db, parts, who);
     case 'photos': return handlePhotos(request, db, parts, who, url);
     case 'moves': return handleMoves(request, db, parts, who);
+    case 'orders': return handleOrders(request, db, parts, who);
+    case 'shipments': return handleShipments(request, db, parts, who);
     case 'changelog': return handleChangeLog(url, db);
     case 'backup': {
       if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed');

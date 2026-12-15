@@ -103,10 +103,12 @@ function pageMenu() {
     <h1>${t('Menu')}</h1>
     <nav class="menu-grid">
       <a class="ybox" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small></a>
+      <a class="ybox" href="#/orders"><b>${t('Orders')}</b><small>${t('Ordered → received')}</small></a>
+      <a class="ybox" href="#/send"><b>${t('Send to shop')}</b><small>${t('Stock out to the shops')}</small></a>
       <a class="ybox" href="#/categories"><b>${t('Categories')}</b><small>${t('Bikes, groups & number ranges')}</small></a>
       <a class="ybox" href="#/settings"><b>${t('Settings')}</b><small>${t('Shops, backups, history')}</small></a>
     </nav>
-    <p class="note" style="margin-top:28px">${t('Coming next: orders and deliveries, sending to shops, stock counts and reports.')}</p>`;
+    <p class="note" style="margin-top:28px">${t('Coming next: stock counts and reports.')}</p>`;
 }
 
 // ===================== PARTS =====================
@@ -343,7 +345,7 @@ async function partHistory(el, p) {
     const [moves, log] = await Promise.all([api(`parts/${p.id}/moves`), api(`changelog?record=${p.id}`)]);
     el.innerHTML = `<div class="panel"><h2>🕘 ${t('History')}</h2>
       <h3 class="hist-h">${t('Stock movements')}</h3>
-      ${moves.length ? `<ul class="hist-list">${moves.map((m) => `<li><strong class="${m.qty < 0 ? 'neg' : ''}">${m.qty > 0 ? '+' : ''}${m.qty}</strong> · ${esc(t(MOVE_NAME[m.type] || m.type))}${m.reason ? ' (' + esc(t(REASONS.find(([k]) => k === m.reason)?.[1] || m.reason)) + ')' : ''}
+      ${moves.length ? `<ul class="hist-list">${moves.map((m) => `<li><strong class="${m.qty < 0 ? 'neg' : ''}">${m.qty > 0 ? '+' : ''}${m.qty}</strong> · ${esc(t(MOVE_NAME[m.type] || m.type))}${m.reason ? ' (' + esc(t(REASONS.find(([k]) => k === m.reason)?.[1] || m.reason)) + ')' : ''}${m.shop ? ' → ' + esc(m.shop) : ''}
         · ${esc(m.sku)}<br><small>${esc(niceDateTime(m.at))} · ${esc(m.who || '')}${m.note ? ' · ' + esc(m.note) : ''}</small></li>`).join('')}</ul>` : `<p class="note">${t('No movements yet.')}</p>`}
       <h3 class="hist-h">${t('Changes')}</h3>
       ${log.rows.length ? `<ul class="hist-list">${log.rows.map((r) => `<li>${esc(logText(r))}<br><small>${esc(niceDateTime(r.at))} · ${esc(r.who || '')}</small></li>`).join('')}</ul>` : `<p class="note">${t('No changes yet.')}</p>`}
@@ -353,7 +355,7 @@ async function partHistory(el, p) {
 }
 
 // One readable line for a change-log entry
-const LOG_TABLE = { parts: 'Part', variants: 'Version', categories: 'Category', photos: 'Photo', moves: 'Stock', settings: 'Settings', users: 'Account', backup: 'Backup' };
+const LOG_TABLE = { orders: 'Order', deliveries: 'Delivery', shipments: 'Sent to shop', parts: 'Part', variants: 'Version', categories: 'Category', photos: 'Photo', moves: 'Stock', settings: 'Settings', users: 'Account', backup: 'Backup' };
 const FIELD_NAME = { part_no: 'Part ID', name: 'Name', order_name: 'Order name', category_id: 'Category', cost_pence: 'Cost price', sell_pence: 'Sell price',
   notes: 'Notes', colour: 'Colour', sku: 'SKU', range_from: 'Range from', range_to: 'Range to', shops: 'Shops' };
 function logVal(k, v) {
@@ -370,7 +372,7 @@ function logText(r) {
     const ch = Object.entries(d).filter(([k, v]) => v && typeof v === 'object' && 'from' in v);
     return `${thing}: ` + (ch.length ? ch.map(([k, v]) => `${t(FIELD_NAME[k] || k)} ${logVal(k, v.from)} → ${logVal(k, v.to)}`).join('; ') : t('changed'));
   }
-  const bits = [d.part_no, d.name, d.sku, d.qty !== undefined ? (d.qty > 0 ? '+' : '') + d.qty : null, d.reason ? t(REASONS.find(([k]) => k === d.reason)?.[1] || d.reason) : null].filter((x) => x !== null && x !== undefined);
+  const bits = [d.order_no ? ordNo(d.order_no) : null, d.ship_no ? sendNo(d.ship_no) : null, d.shop, d.part_no, d.name, d.sku, d.qty !== undefined ? (d.qty > 0 ? '+' : '') + d.qty : null, d.reason ? t(REASONS.find(([k]) => k === d.reason)?.[1] || d.reason) : null].filter((x) => x !== null && x !== undefined);
   return `${thing}: ${t(r.action)}${bits.length ? ' – ' + bits.join(' · ') : ''}`;
 }
 
@@ -685,6 +687,276 @@ async function uploadPhoto(partId, file) {
   return data;
 }
 
+// ===================== PART PICKER (used by orders and send to shop) =====================
+// Search box → tap a result to add it. Each colour / Used version is its own line.
+function allVersions() {
+  const out = [];
+  for (const p of PARTS) {
+    if (p.deleted) continue;
+    for (const v of liveVariants(p)) out.push({ ...v, part: p, label: `${p.part_no} · ${p.name}${v.colour || v.used ? ' – ' + versionName(v) : ''}` });
+  }
+  return out;
+}
+function pickerHtml() {
+  return `<div class="picker"><input type="search" data-pick placeholder="${esc(t('Add a part: type name, Part ID, SKU or order name'))}" autocomplete="off">
+    <ul class="pick-list" hidden></ul></div>`;
+}
+function wirePicker(root, onPick, opts = {}) {
+  const input = root.querySelector('[data-pick]');
+  const list = root.querySelector('.pick-list');
+  const all = allVersions();
+  function show() {
+    const s = input.value.trim().toLowerCase();
+    if (!s) { list.hidden = true; list.innerHTML = ''; return; }
+    const hits = all.filter((v) => [v.part.part_no, v.part.name, v.part.order_name, v.sku, v.colour].some((x) => String(x || '').toLowerCase().includes(s))).slice(0, 12);
+    list.innerHTML = hits.length ? hits.map((v) => `<li><button type="button" data-vid="${v.id}">${esc(v.label)} <small>${esc(v.sku)} · ${t('{n} in stock', { n: v.stock })}</small></button></li>`).join('')
+      : `<li class="note">${t('No parts match.')}</li>`;
+    list.hidden = false;
+  }
+  input.addEventListener('input', show);
+  list.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-vid]');
+    if (!b) return;
+    onPick(all.find((v) => v.id === b.dataset.vid));
+    input.value = ''; show(); input.focus();
+  });
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); const first = list.querySelector('[data-vid]'); if (first) first.click(); }
+  });
+}
+const todayIso = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+const niceDate = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString(LOCALE(), { day: 'numeric', month: 'short', year: 'numeric' });
+const ordNo = (n) => 'ORD-' + String(n).padStart(4, '0');
+const sendNo = (n) => 'SEND-' + String(n).padStart(4, '0');
+const lineName = (l) => `${l.part_no} · ${l.name}${l.colour || l.used ? ' – ' + versionName(l) : ''}`;
+
+// ===================== ORDERS =====================
+const ORDER_STATUS = { open: ['Ordered', 'amber'], part: ['Part received', 'amber'], received: ['Received', 'ok'], closed: ['Closed', 'grey'], archived: ['Archived', 'grey'] };
+let ORDER_FILTER = 'due';
+async function pageOrders(openId) {
+  app.innerHTML = `
+    <div class="page-head"><h1>${t('Orders')}</h1><button class="ybox small" id="add" type="button">+ ${t('New order')}</button></div>
+    <p class="note" style="margin-bottom:12px">${t('Record what was ordered, then tick off each delivery. Only what actually arrives adds stock.')}</p>
+    <div id="filters"></div>
+    <div id="form"></div>
+    <ul class="list" id="list"><li class="empty">${t('Loading…')}</li></ul>`;
+  const listEl = document.getElementById('list'), formEl = document.getElementById('form');
+  let orders = [];
+  async function load() {
+    try { [orders] = await Promise.all([api('orders'), CATS.length ? null : loadCats(), loadParts()]); } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; return; }
+    render();
+  }
+  function render() {
+    const chip = (k, l) => `<button type="button" class="chip" data-f="${k}" aria-pressed="${ORDER_FILTER === k}">${esc(l)}</button>`;
+    document.getElementById('filters').innerHTML = `<div class="chips">${chip('due', t('Still due'))}${chip('received', t('Received'))}${chip('closed', t('Closed'))}${chip('all', t('All'))}${chip('archived', t('Archived'))}</div>`;
+    const rows = orders.filter((o) => ORDER_FILTER === 'all' ? o.status !== 'archived' : ORDER_FILTER === 'due' ? ['open', 'part'].includes(o.status) : o.status === ORDER_FILTER);
+    listEl.innerHTML = rows.length ? rows.map((o) => {
+      const [st, cls] = ORDER_STATUS[o.status];
+      const diff = o.received - o.ordered;
+      return `<li class="card" data-id="${o.id}">
+        <div class="head" tabindex="0" role="button" aria-expanded="false"><div>
+          <div class="title">${ordNo(o.order_no)} · ${esc(niceDate(o.ordered_on))}<span class="badge ${cls}">${esc(t(st))}</span>${o.status === 'received' && diff ? `<span class="badge">${t('Difference')}</span>` : ''}</div>
+          <div class="sub">${t('{l} lines · {o} ordered · {r} received · {d} still due', { l: o.lines.length, o: o.ordered, r: o.received, d: o.due })}${o.note ? ' · ' + esc(o.note) : ''}</div>
+        </div></div><div class="details" hidden></div></li>`;
+    }).join('') : `<li class="empty">${t('No orders here.')}</li>`;
+  }
+  document.getElementById('filters').onclick = (ev) => { const b = ev.target.closest('[data-f]'); if (b) { ORDER_FILTER = b.dataset.f; render(); } };
+  document.getElementById('add').onclick = () => orderForm(formEl, null, load);
+  listEl.addEventListener('click', (ev) => { const h = ev.target.closest('.head'); if (h) toggle(h.closest('.card')); });
+  listEl.addEventListener('keydown', (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList.contains('head')) { ev.preventDefault(); toggle(ev.target.closest('.card')); } });
+  function toggle(card) {
+    const det = card.querySelector('.details'), open = det.hidden;
+    det.hidden = !open;
+    card.querySelector('.head').setAttribute('aria-expanded', String(open));
+    if (open) orderDetails(det, orders.find((o) => o.id === card.dataset.id), formEl, async () => { await load(); const c = listEl.querySelector(`.card[data-id="${card.dataset.id}"]`); if (c) toggle(c); });
+  }
+  await load();
+}
+
+function orderDetails(el, o, formEl, refresh) {
+  const diffCell = (l) => {
+    const due = l.qty - l.received;
+    if (due > 0) return `<td class="num${o.closed ? ' neg' : ''}">${o.closed ? '−' + due : t('{n} due', { n: due })}</td>`;
+    if (due < 0) return `<td class="num neg">+${-due}</td>`;
+    return '<td class="num">✓</td>';
+  };
+  el.innerHTML = `
+    <table class="vt"><thead><tr><th>${t('Part')}</th><th>SKU</th><th class="num">${t('Ordered')}</th><th class="num">${t('Received')}</th><th class="num">${t('Difference')}</th></tr></thead>
+      <tbody>${o.lines.map((l) => `<tr><td>${esc(lineName(l))}${l.order_name ? `<br><small class="note">${esc(l.order_name)}</small>` : ''}</td><td>${esc(l.sku)}</td>
+        <td class="num">${l.qty}</td><td class="num">${l.received}</td>${diffCell(l)}</tr>`).join('')}</tbody></table>
+    ${o.deliveries.length ? `<h3 class="hist-h">${t('Deliveries')}</h3><ul class="hist-list">${o.deliveries.map((d) =>
+      `<li>${esc(niceDate(d.received_on))} · ${t('{n} units', { n: d.units })}${d.note ? ' · ' + esc(d.note) : ''}<br><small>${esc(d.who || '')}</small></li>`).join('')}</ul>` : ''}
+    ${o.note ? `<p class="note">${esc(o.note)}</p>` : ''}
+    <div class="actions">
+      ${o.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button>` : `
+      ${o.closed ? '' : `<button type="button" class="ybox small" data-act="receive">✓ ${t('Receive delivery')}</button>`}
+      <button type="button" class="ybox small white" data-act="edit">${t('Edit')}</button>
+      ${o.status === 'received' ? '' : o.closed ? `<button type="button" class="btn-plain" data-act="reopen">${t('Reopen')}</button>`
+        : o.received ? `<button type="button" class="btn-plain" data-act="close">${t('Close (rest not coming)')}</button>` : ''}
+      ${o.received ? '' : `<button type="button" class="btn-plain btn-danger" data-act="archive">${t('Archive')}</button>`}`}
+      <button type="button" class="btn-plain" data-act="print">🖨 ${t('Print')}</button>
+    </div>
+    <div class="sub-form"></div>`;
+  const sub = el.querySelector('.sub-form');
+  el.onclick = async (ev) => {
+    const act = ev.target.closest('[data-act]')?.dataset.act;
+    if (!act || ev.target.closest('.sub-form')) return;
+    if (act === 'receive') return receiveForm(sub, o, refresh);
+    if (act === 'edit') return orderForm(formEl, o, refresh);
+    if (act === 'print') return printOrder(o);
+    try { await api(`orders/${o.id}/${act}`, { method: 'POST', body: {} }); toast(t('Saved')); await refresh(); } catch (e) { toast(e.message); }
+  };
+}
+
+function receiveForm(el, o, done) {
+  el.innerHTML = `<form class="panel" novalidate><h2>${t('Receive delivery')}</h2>
+    <p class="note">${t('Enter what actually arrived. Leave a line blank if none of it came.')}</p>
+    <label>${t('Delivery date')}<input name="date" type="date" value="${todayIso()}"></label>
+    <table class="vt rx"><thead><tr><th>${t('Part')}</th><th class="num">${t('Still due')}</th><th class="num">${t('Arrived')}</th></tr></thead>
+      <tbody>${o.lines.map((l) => `<tr><td>${esc(lineName(l))}<br><small class="note">${esc(l.sku)}</small></td><td class="num">${Math.max(0, l.qty - l.received)}</td>
+        <td class="num"><input type="number" inputmode="numeric" min="0" step="1" data-line="${l.id}" data-due="${Math.max(0, l.qty - l.received)}" aria-label="${esc(t('Arrived'))}"></td></tr>`).join('')}</tbody></table>
+    <div class="actions"><button type="button" class="btn-plain" data-act="fill">${t('Fill in everything still due')}</button></div>
+    <label>${t('Note (optional)')}<input name="note" type="text" maxlength="500"></label>
+    <div class="actions"><button type="submit" class="ybox small">${t('Save delivery')}</button><button type="button" class="btn-plain" data-act="x">${t('Cancel')}</button></div></form>`;
+  const f = el.querySelector('form');
+  f.onclick = (ev) => {
+    const act = ev.target.closest('[data-act]')?.dataset.act;
+    if (act === 'x') el.innerHTML = '';
+    if (act === 'fill') f.querySelectorAll('[data-line]').forEach((i) => { if (!i.value && i.dataset.due !== '0') i.value = i.dataset.due; });
+  };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const lines = [...f.querySelectorAll('[data-line]')].filter((i) => i.value !== '' && Number(i.value) > 0).map((i) => ({ line_id: i.dataset.line, qty: Number(i.value) }));
+    try {
+      await api(`orders/${o.id}/deliveries`, { method: 'POST', body: { received_on: f.elements.date.value, note: f.elements.note.value, lines } });
+      toast(t('Delivery saved. Stock updated.'));
+      await done();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+function orderForm(formEl, o, done) {
+  const isNew = !o;
+  let lines = isNew ? [] : o.lines.map((l) => ({ id: l.id, variant_id: l.variant_id, qty: l.qty, label: lineName(l), sku: l.sku, received: l.received }));
+  formEl.innerHTML = `<form class="panel" novalidate><h2>${isNew ? t('New order') : t('Edit order {n}', { n: ordNo(o.order_no) })}</h2>
+    <div class="row2"><label>${t('Order date')}<input name="date" type="date" value="${o ? o.ordered_on : todayIso()}"></label>
+      <label>${t('Note / reference (optional)')}<input name="note" type="text" maxlength="500" value="${esc(o?.note || '')}"></label></div>
+    ${pickerHtml()}
+    <table class="vt"><thead><tr><th>${t('Part')}</th><th class="num">${t('Qty ordered')}</th><th></th></tr></thead><tbody data-lines></tbody></table>
+    <div class="actions"><button type="submit" class="ybox small">${t('Save order')}</button><button type="button" class="btn-plain" data-act="x">${t('Cancel')}</button></div></form>`;
+  formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const f = formEl.querySelector('form'), body = f.querySelector('[data-lines]');
+  function draw() {
+    body.innerHTML = lines.length ? lines.map((l, i) => `<tr><td>${esc(l.label)}<br><small class="note">${esc(l.sku)}</small></td>
+      <td class="num"><input type="number" inputmode="numeric" min="1" step="1" value="${l.qty || ''}" data-i="${i}" aria-label="${esc(t('Qty ordered'))}"></td>
+      <td>${l.received ? '' : `<button type="button" class="x" data-del="${i}" aria-label="${esc(t('Remove'))}">×</button>`}</td></tr>`).join('')
+      : `<tr><td colspan="3" class="note">${t('No parts yet. Search above to add them.')}</td></tr>`;
+  }
+  draw();
+  wirePicker(f, (v) => {
+    if (lines.some((l) => l.variant_id === v.id)) return toast(t('Already on the list'));
+    lines.push({ variant_id: v.id, qty: '', label: v.label, sku: v.sku });
+    draw();
+    body.querySelector(`[data-i="${lines.length - 1}"]`).focus();
+  });
+  body.addEventListener('input', (ev) => { const i = ev.target.dataset.i; if (i !== undefined) lines[i].qty = ev.target.value; });
+  body.addEventListener('click', (ev) => { const d = ev.target.closest('[data-del]'); if (d) { lines.splice(Number(d.dataset.del), 1); draw(); } });
+  f.querySelector('[data-act=x]').onclick = () => { formEl.innerHTML = ''; };
+  deskFocus(f.querySelector('[data-pick]'));
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const payload = { ordered_on: f.elements.date.value, note: f.elements.note.value, lines: lines.map((l) => ({ id: l.id, variant_id: l.variant_id, qty: Number(l.qty) })) };
+    try {
+      if (isNew) { const r = await api('orders', { method: 'POST', body: payload }); toast(t('Order {n} saved', { n: ordNo(r.order_no) })); }
+      else { await api(`orders/${o.id}`, { method: 'PUT', body: payload }); toast(t('Saved')); }
+      formEl.innerHTML = '';
+      await done();
+    } catch (e) { toast(e.message); }
+  };
+}
+
+// Printable order (e.g. to check a delivery against)
+function printOrder(o) {
+  const w = window.open('', '_blank');
+  if (!w) return toast(t('Allow pop-ups to print'));
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${ordNo(o.order_no)}</title>
+    <style>body{font:14px/1.4 system-ui,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:6px;text-align:left}
+    .n{text-align:right}h1{font-size:20px}</style></head><body>
+    <h1>${ordNo(o.order_no)} · ${esc(niceDate(o.ordered_on))}</h1>${o.note ? `<p>${esc(o.note)}</p>` : ''}
+    <table><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Order name')}</th><th>${t('Colour')}</th><th>SKU</th><th class="n">${t('Ordered')}</th><th class="n">${t('Received')}</th><th>${t('Arrived')}</th></tr></thead>
+    <tbody>${o.lines.map((l) => `<tr><td>${esc(l.part_no)}</td><td>${esc(l.name)}</td><td>${esc(l.order_name || '')}</td><td>${esc(versionName(l))}</td><td>${esc(l.sku)}</td>
+      <td class="n">${l.qty}</td><td class="n">${l.received}</td><td style="width:80px"></td></tr>`).join('')}</tbody></table>
+    <script>print()<\/script></body></html>`);
+  w.document.close();
+}
+
+// ===================== SEND TO SHOP =====================
+async function pageSend() {
+  app.innerHTML = `<h1>${t('Send to shop')}</h1><div id="form"><p class="note">${t('Loading…')}</p></div>
+    <h2 class="hist-h" style="margin-top:26px">${t('Recently sent')}</h2><ul class="list" id="list"></ul>`;
+  const formEl = document.getElementById('form'), listEl = document.getElementById('list');
+  try { await Promise.all([loadParts(), api('settings').then((s) => { SETTINGS = s; })]); } catch (e) { formEl.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  let shop = null, lines = [];
+  formEl.innerHTML = `<form class="panel" novalidate>
+    <div class="toggles" data-shops>${SETTINGS.shops.map((n, i) => `<button type="button" class="tgl" data-shop="${i}" aria-pressed="false">${esc(n)}</button>`).join('')}</div>
+    <div class="row2"><label>${t('Date')}<input name="date" type="date" value="${todayIso()}"></label>
+      <label>${t('Note (optional)')}<input name="note" type="text" maxlength="500"></label></div>
+    ${pickerHtml()}
+    <table class="vt"><thead><tr><th>${t('Part')}</th><th class="num">${t('In stock')}</th><th class="num">${t('Send')}</th><th></th></tr></thead><tbody data-lines></tbody></table>
+    <div data-warn></div>
+    <div class="actions"><button type="submit" class="ybox small">${t('Confirm – take out of stock')}</button><button type="button" class="btn-plain" data-act="clear">${t('Clear')}</button></div></form>`;
+  const f = formEl.querySelector('form'), body = f.querySelector('[data-lines]'), warn = f.querySelector('[data-warn]');
+  function draw() {
+    body.innerHTML = lines.length ? lines.map((l, i) => `<tr><td>${esc(l.label)}<br><small class="note">${esc(l.sku)}</small></td><td class="num${l.stock <= 0 ? ' neg' : ''}">${l.stock}</td>
+      <td class="num"><input type="number" inputmode="numeric" min="1" step="1" value="${l.qty || ''}" data-i="${i}" aria-label="${esc(t('Send'))}"></td>
+      <td><button type="button" class="x" data-del="${i}" aria-label="${esc(t('Remove'))}">×</button></td></tr>`).join('')
+      : `<tr><td colspan="4" class="note">${t('No parts yet. Search above to add them.')}</td></tr>`;
+    warn.innerHTML = '';
+  }
+  draw();
+  wirePicker(f, (v) => {
+    if (lines.some((l) => l.variant_id === v.id)) return toast(t('Already on the list'));
+    lines.push({ variant_id: v.id, qty: '', label: v.label, sku: v.sku, stock: v.stock });
+    draw();
+    body.querySelector(`[data-i="${lines.length - 1}"]`).focus();
+  });
+  f.querySelector('[data-shops]').onclick = (ev) => {
+    const b = ev.target.closest('[data-shop]'); if (!b) return;
+    shop = Number(b.dataset.shop);
+    f.querySelectorAll('[data-shop]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  };
+  body.addEventListener('input', (ev) => { const i = ev.target.dataset.i; if (i !== undefined) { lines[i].qty = ev.target.value; warn.innerHTML = ''; } });
+  body.addEventListener('click', (ev) => { const d = ev.target.closest('[data-del]'); if (d) { lines.splice(Number(d.dataset.del), 1); draw(); } });
+  f.querySelector('[data-act=clear]').onclick = () => { lines = []; draw(); };
+  async function send(confirm) {
+    if (shop === null) return toast(t('Choose the shop'));
+    try {
+      const r = await api('shipments', { method: 'POST', body: { shop, sent_on: f.elements.date.value, note: f.elements.note.value, confirm,
+        lines: lines.map((l) => ({ variant_id: l.variant_id, qty: Number(l.qty) })) } });
+      toast(t('{n} sent to {s}', { n: sendNo(r.ship_no), s: SETTINGS.shops[shop] }));
+      pageSend();
+    } catch (e) {
+      if (e.status === 409) {
+        warn.innerHTML = `<div class="info"><h3>${t('Not enough in stock')}</h3><ul>${e.data.short.map((x) => `<li>${esc(x.sku)} ${esc(x.name)}: ${t('stock {s}, sending {q}', { s: x.stock, q: x.qty })}</li>`).join('')}</ul>
+          <div class="actions"><button type="button" class="ybox small" data-act="yes">${t('Yes, send anyway')}</button></div></div>`;
+        warn.querySelector('[data-act=yes]').onclick = () => send(true);
+      } else toast(e.message);
+    }
+  }
+  f.onsubmit = (ev) => { ev.preventDefault(); send(false); };
+  try {
+    const recent = await api('shipments');
+    listEl.innerHTML = recent.length ? recent.map((s) => {
+      const units = s.lines.reduce((a, l) => a - l.qty, 0), value = s.lines.reduce((a, l) => a - l.qty * (l.cost_pence || 0), 0);
+      return `<li class="card"><div class="head" tabindex="0" role="button" aria-expanded="false"><div>
+        <div class="title">${sendNo(s.ship_no)} · ${esc(s.shop)} · ${esc(niceDate(s.sent_on))}</div>
+        <div class="sub">${t('{n} units · {v} at cost', { n: units, v: money(value) })}${s.note ? ' · ' + esc(s.note) : ''}</div></div></div>
+        <div class="details" hidden><table class="vt"><tbody>${s.lines.map((l) => `<tr><td>${esc(lineName(l))}</td><td>${esc(l.sku)}</td><td class="num">${-l.qty}</td></tr>`).join('')}</tbody></table></div></li>`;
+    }).join('') : `<li class="empty">${t('Nothing sent yet.')}</li>`;
+    listEl.onclick = (ev) => { const h = ev.target.closest('.head'); if (!h) return; const d = h.nextElementSibling; d.hidden = !d.hidden; h.setAttribute('aria-expanded', String(!d.hidden)); };
+  } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
+}
+
 // ===================== CATEGORIES =====================
 async function pageCategories() {
   app.innerHTML = `
@@ -979,6 +1251,8 @@ function route() {
   if (!ME) return boot();
   if (page === 'parts') pageParts();
   else if (page === 'categories') pageCategories();
+  else if (page === 'orders') pageOrders();
+  else if (page === 'send') pageSend();
   else if (page === 'settings') pageSettings(sub);
   else pageMenu();
   window.scrollTo(0, 0);

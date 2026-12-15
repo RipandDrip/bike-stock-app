@@ -923,3 +923,14 @@ table.vt .num { text-align: right; white-space: nowrap; }
 @media (max-width: 900px) { #cats, .list, #form, .sub-form { margin-right: 22px; } }
 ol.steps { padding-left: 1.3em; margin: 6px 0 10px; }
 ol.steps li { margin-bottom: 4px; }
+.picker { position: relative; margin: 8px 0 4px; }
+.pick-list { list-style: none; padding: 0; margin: 4px 0 0; border: 3px solid var(--ink); background: var(--field); max-height: 320px; overflow: auto; position: relative; z-index: 5; }
+.pick-list li { border-bottom: 1px dashed var(--muted); }
+.pick-list li.note { padding: 8px 10px; }
+.pick-list button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 9px 10px; font: inherit; color: var(--ink); cursor: pointer; }
+.pick-list button:hover, .pick-list button:focus { background: var(--yellow); color: var(--k); }
+.pick-list small { display: block; color: var(--muted); }
+.pick-list button:hover small { color: var(--k); }
+table.vt input[type=number] { width: 84px; margin: 0; text-align: right; }
+table.vt .x { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--ink); background: none; color: var(--ink); font-weight: 700; cursor: pointer; }
+.details table.vt small.note, .vt small.note { font-size: 12px; }
