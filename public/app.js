@@ -1299,8 +1299,30 @@ async function countScreen(id) {
       await flush();
       try { await api(`counts/${id}/cancel`, { method: 'POST', body: {} }); toast(t('Count cancelled. Stock not changed.')); location.hash = '#/counts'; } catch (e) { toast(e.message); }
     }
-    if (act === 'confirm') {
+    if (act === 'confirm' || act === 'skip-left' || act === 'save-left') {
+      if (act === 'save-left') {
+        confirmEl.querySelectorAll('[data-left]').forEach((inp) => {
+          if (inp.value === '') return;
+          const l = c.lines.find((x) => x.id === inp.dataset.left);
+          l.counted = Math.max(0, Math.floor(Number(inp.value)) || 0);
+          pending.set(l.id, String(l.counted));
+        });
+        draw();
+      }
       await flush();
+      const notYet = c.lines.filter((l) => l.counted === null);
+      // Reminder: give one more chance to fill in the lines left blank
+      if (notYet.length && act === 'confirm') {
+        confirmEl.innerHTML = `<div class="panel"><h2>${t('{n} lines not counted yet', { n: notYet.length })}</h2>
+          <p>${t('Type a number for any you can count now. Leave blank to skip: skipped lines keep their stock and their last counted date.')}</p>
+          <table class="vt count-t"><thead><tr><th>${t('Part')}</th><th class="num exp">${t('Expected')}</th><th class="num">${t('Counted')}</th></tr></thead><tbody>
+          ${notYet.map((l) => `<tr><td>${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
+            <td class="num exp">${showExp ? l.expected : ''}</td><td class="num"><input type="number" inputmode="numeric" min="0" step="1" data-left="${l.id}" aria-label="${esc(t('Counted'))}"></td></tr>`).join('')}</tbody></table>
+          <div class="actions"><button type="button" class="ybox small" data-act="save-left">${t('Save and continue')}</button>
+            <button type="button" class="btn-plain" data-act="skip-left">${t('Skip them, continue')}</button><button type="button" class="btn-plain" data-act="close-c">${t('Back')}</button></div></div>`;
+        confirmEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
       const done = c.lines.filter((l) => l.counted !== null);
       const diffs = done.filter((l) => l.counted !== l.expected)
         .sort((a, b) => (isBig(b.expected, b.counted) - isBig(a.expected, a.counted)) || (Math.abs(b.counted - b.expected) - Math.abs(a.counted - a.expected)));

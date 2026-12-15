@@ -251,7 +251,9 @@ const PT = {
   'Review and add': 'Revisar e adicionar', 'Clear all numbers': 'Apagar todos os números', '{n} parts, {u} units to add': '{n} peça(s), {u} unidades a adicionar',
   'Nothing to add yet. Type a number next to the parts you found.': 'Nada a adicionar ainda. Digite um número ao lado das peças encontradas.',
   'Add this stock?': 'Adicionar este estoque?', 'Saved as "Found" adjustments. Mistakes can be fixed later with Adjust stock.': 'Salvo como ajustes "Encontrado". Erros podem ser corrigidos depois em Ajustar estoque.',
-  'Yes, add to stock': 'Sim, adicionar ao estoque', 'Added {u} units across {n} parts': '{u} unidades adicionadas em {n} peça(s)', 'Nothing to add': 'Nada a adicionar',
+  'Yes, add to stock': 'Sim, adicionar ao estoque', '{n} lines not counted yet': '{n} linhas ainda não contadas',
+  'Type a number for any you can count now. Leave blank to skip: skipped lines keep their stock and their last counted date.': 'Digite um número para as que puder contar agora. Deixe em branco para pular: as linhas puladas mantêm o estoque e a data da última contagem.',
+  'Save and continue': 'Salvar e continuar', 'Skip them, continue': 'Pular e continuar', 'Added {u} units across {n} parts': '{u} unidades adicionadas em {n} peça(s)', 'Nothing to add': 'Nada a adicionar',
 };
 
 // Server messages with names or numbers in them
