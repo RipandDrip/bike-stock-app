@@ -934,3 +934,13 @@ ol.steps li { margin-bottom: 4px; }
 table.vt input[type=number] { width: 84px; margin: 0; text-align: right; }
 table.vt .x { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--ink); background: none; color: var(--ink); font-weight: 700; cursor: pointer; }
 .details table.vt small.note, .vt small.note { font-size: 12px; }
+.count-t.hide-exp .exp { display: none; }
+.count-t td { vertical-align: middle; }
+a.head { display: flex; color: inherit; }
+@media (min-width: 901px) { .top nav { gap: 10px; flex-wrap: nowrap; } .top nav a { font-size: 15px; padding-left: .65em; padding-right: .65em; } }
+@media (max-width: 520px) {
+  .count-t { font-size: 14px; }
+  .count-t th, .count-t td { padding: 6px 4px; }
+  .count-t input[type=number] { width: 62px; }
+  .count-t small.note { word-break: break-all; }
+}

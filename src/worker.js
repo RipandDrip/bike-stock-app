@@ -32,7 +32,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -83,6 +83,12 @@ async function ensureSchema(db) {
     // Stock sent to a shop. Its moves have batch_id = shipment id
     db.prepare(`CREATE TABLE IF NOT EXISTS shipments (id TEXT PRIMARY KEY, ship_no INTEGER NOT NULL UNIQUE, shop TEXT NOT NULL, sent_on TEXT NOT NULL,
       note TEXT, who TEXT, created_at TEXT NOT NULL)`),
+    // Stock counts: what was counted (scope), expected stock when it started, and what was counted per line
+    db.prepare(`CREATE TABLE IF NOT EXISTS counts (id TEXT PRIMARY KEY, count_no INTEGER NOT NULL UNIQUE, scope TEXT, scope_text TEXT, note TEXT,
+      status TEXT NOT NULL DEFAULT 'open', started_at TEXT NOT NULL, finished_at TEXT, who TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS count_lines (id TEXT PRIMARY KEY, count_id TEXT NOT NULL, variant_id TEXT NOT NULL, expected INTEGER NOT NULL,
+      counted INTEGER, stock_at_confirm INTEGER, updated_at TEXT NOT NULL)`),
+    db.prepare('CREATE INDEX IF NOT EXISTS count_lines_count ON count_lines (count_id)'),
   ]);
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
@@ -933,6 +939,111 @@ async function handleShipments(request, db, parts, who) {
   throw new HttpError(404, 'Not found');
 }
 
+// ---------------------------------------------------------------------
+// Stock counts
+// GET  /api/counts                    list
+// POST /api/counts                    { category_ids: [] (empty = whole warehouse), note } – lines for every colour / used version in scope
+// GET  /api/counts/<id>               the count with its lines, expected (when it started) and stock now
+// PUT  /api/counts/<id>/lines         { lines: [{ id, counted }] } – save as you go (counted null = not counted yet)
+// POST /api/counts/<id>/confirm       { confirm } – differences (counted − stock now) become "count" moves.
+//                                     If stock moved while the count was open, the first try answers 409 with those lines.
+// POST /api/counts/<id>/cancel
+// ---------------------------------------------------------------------
+async function countLines(db, id) {
+  const { results } = await db.prepare(`SELECT cl.*, v.sku, v.colour, v.used, p.part_no, p.name, p.category_id, p.id AS part_id,
+      (SELECT COALESCE(SUM(qty), 0) FROM moves m WHERE m.variant_id = cl.variant_id) AS stock_now
+    FROM count_lines cl JOIN variants v ON v.id = cl.variant_id JOIN parts p ON p.id = v.part_id
+    WHERE cl.count_id = ? ORDER BY CAST(p.part_no AS INTEGER), v.used, v.colour COLLATE NOCASE`).bind(id).all();
+  return results;
+}
+async function handleCounts(request, db, parts, who) {
+  const now = new Date().toISOString();
+  if (parts.length === 1 && request.method === 'GET') {
+    const { results } = await db.prepare(`SELECT c.*, COUNT(cl.id) AS lines, COUNT(cl.counted) AS done,
+        SUM(CASE WHEN cl.counted IS NOT NULL AND cl.counted != COALESCE(cl.stock_at_confirm, cl.expected) THEN 1 ELSE 0 END) AS diffs
+      FROM counts c LEFT JOIN count_lines cl ON cl.count_id = c.id GROUP BY c.id ORDER BY c.count_no DESC LIMIT 100`).all();
+    return json(results);
+  }
+  if (parts.length === 1 && request.method === 'POST') {
+    const body = await request.json();
+    const note = text(body.note, 'Note', 500);
+    const ids = Array.isArray(body.category_ids) ? body.category_ids.map((x) => uuid(x, 'Category')) : [];
+    const { results: cats } = await db.prepare('SELECT id, parent_id, name FROM categories WHERE deleted = 0').all();
+    let scope = null, scopeText = 'Whole warehouse';
+    if (ids.length) {
+      const chosen = cats.filter((c) => ids.includes(c.id));
+      if (chosen.length !== ids.length) throw new HttpError(400, 'Category not found');
+      // a main category includes its sub-categories
+      scope = [...new Set([...ids, ...cats.filter((c) => ids.includes(c.parent_id)).map((c) => c.id)])];
+      scopeText = chosen.map((c) => c.parent_id ? `${cats.find((x) => x.id === c.parent_id)?.name} › ${c.name}` : c.name).join(', ');
+    }
+    const { results: vs } = await db.prepare(`SELECT v.id, p.category_id, (SELECT COALESCE(SUM(qty), 0) FROM moves m WHERE m.variant_id = v.id) AS stock
+      FROM variants v JOIN parts p ON p.id = v.part_id WHERE v.deleted = 0 AND p.deleted = 0`).all();
+    const inScope = scope ? vs.filter((v) => scope.includes(v.category_id)) : vs;
+    if (!inScope.length) throw new HttpError(400, 'There are no parts to count in that choice');
+    const id = crypto.randomUUID();
+    const max = await db.prepare('SELECT COALESCE(MAX(count_no), 0) AS m FROM counts').first();
+    await db.batch([
+      db.prepare(`INSERT INTO counts (id, count_no, scope, scope_text, note, status, started_at, who, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`).bind(id, max.m + 1, scope ? JSON.stringify(ids) : null, scopeText, note, now, who, now, now),
+      ...inScope.map((v) => db.prepare('INSERT INTO count_lines (id, count_id, variant_id, expected, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .bind(crypto.randomUUID(), id, v.id, v.stock, now)),
+      logStmt(db, who, 'counts', id, 'count started', { count_no: max.m + 1, scope: scopeText, lines: inScope.length }),
+    ]);
+    return json({ ok: true, id, count_no: max.m + 1 }, 201);
+  }
+  const id = uuid(parts[1], 'Count');
+  const count = await db.prepare('SELECT * FROM counts WHERE id = ?').bind(id).first();
+  if (!count) throw new HttpError(404, 'Count not found');
+  if (parts.length === 2 && request.method === 'GET') return json({ ...count, lines: await countLines(db, id) });
+  if (count.status !== 'open') throw new HttpError(400, 'This count is already finished');
+  if (parts.length === 3 && parts[2] === 'lines' && request.method === 'PUT') {
+    const body = await request.json();
+    const lines = Array.isArray(body.lines) ? body.lines : [];
+    if (!lines.length || lines.length > 1000) throw new HttpError(400, 'Bad request');
+    await db.batch([
+      ...lines.map((l) => {
+        const counted = l.counted === null || l.counted === '' || l.counted === undefined ? null : wholeNumber(l.counted, 'Count', { min: 0, zero: true });
+        return db.prepare('UPDATE count_lines SET counted = ?, updated_at = ? WHERE id = ? AND count_id = ?').bind(counted, now, uuid(l.id, 'Line'), id);
+      }),
+      db.prepare('UPDATE counts SET updated_at = ? WHERE id = ?').bind(now, id),
+    ]);
+    return json({ ok: true });
+  }
+  if (parts.length === 3 && parts[2] === 'cancel' && request.method === 'POST') {
+    await db.batch([
+      db.prepare("UPDATE counts SET status = 'cancelled', finished_at = ?, updated_at = ? WHERE id = ?").bind(now, now, id),
+      logStmt(db, who, 'counts', id, 'count cancelled', { count_no: count.count_no }),
+    ]);
+    return json({ ok: true });
+  }
+  if (parts.length === 3 && parts[2] === 'confirm' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const lines = await countLines(db, id);
+    const counted = lines.filter((l) => l.counted !== null);
+    if (!counted.length) throw new HttpError(400, 'Nothing has been counted yet');
+    const moved = counted.filter((l) => l.stock_now !== l.expected);
+    if (moved.length && !body.confirm) {
+      throw new HttpError(409, 'Stock moved while this count was open', { moved: moved.map((l) => ({ sku: l.sku, name: l.name, expected: l.expected, stock_now: l.stock_now, counted: l.counted })) });
+    }
+    const { results: costs } = await db.prepare(`SELECT v.id, COALESCE(v.cost_pence, p.cost_pence) AS cost FROM variants v JOIN parts p ON p.id = v.part_id
+      WHERE v.id IN (SELECT variant_id FROM count_lines WHERE count_id = ?)`).bind(id).all();
+    const cost = Object.fromEntries(costs.map((c) => [c.id, c.cost]));
+    const ref = `COUNT-${String(count.count_no).padStart(4, '0')}`;
+    const diffs = counted.filter((l) => l.counted !== l.stock_now);
+    await db.batch([
+      ...counted.map((l) => db.prepare('UPDATE count_lines SET stock_at_confirm = ? WHERE id = ?').bind(l.stock_now, l.id)),
+      ...diffs.map((l) => moveStmt(db, { variant_id: l.variant_id, type: 'count', qty: l.counted - l.stock_now, cost_pence: cost[l.variant_id],
+        ref_id: l.id, batch_id: id, note: ref }, who, now)),
+      db.prepare("UPDATE counts SET status = 'done', finished_at = ?, updated_at = ? WHERE id = ?").bind(now, now, id),
+      logStmt(db, who, 'counts', id, 'count confirmed', { count_no: count.count_no, counted: counted.length, differences: diffs.length,
+        lines: diffs.slice(0, 50).map((l) => ({ sku: l.sku, qty: l.counted - l.stock_now })) }),
+    ]);
+    return json({ ok: true, counted: counted.length, differences: diffs.length });
+  }
+  throw new HttpError(404, 'Not found');
+}
+
 // One part's movements, newest first: GET /api/parts/<id>/moves
 async function partMoves(db, id) {
   const { results } = await db.prepare(`SELECT m.*, v.sku, v.colour, v.used FROM moves m JOIN variants v ON v.id = m.variant_id
@@ -1026,6 +1137,7 @@ async function handleApi(request, env) {
     case 'moves': return handleMoves(request, db, parts, who);
     case 'orders': return handleOrders(request, db, parts, who);
     case 'shipments': return handleShipments(request, db, parts, who);
+    case 'counts': return handleCounts(request, db, parts, who);
     case 'changelog': return handleChangeLog(url, db);
     case 'backup': {
       if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed');

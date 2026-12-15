@@ -171,6 +171,30 @@ const PT = {
   'Quantity received must be a whole number': 'A quantidade recebida deve ser um número inteiro',
   'Order date looks wrong': 'A data do pedido parece errada', 'Delivery date looks wrong': 'A data da entrega parece errada', 'Date looks wrong': 'A data parece errada',
   'Too many lines': 'Linhas demais',
+  // stock counts
+  'Stock counts': 'Contagens de estoque', 'Counts': 'Contagens', 'Stock count': 'Contagem de estoque', 'Count, compare, correct': 'Contar, comparar, corrigir',
+  'Coming next: reports.': 'Em breve: relatórios.', 'Start a count': 'Iniciar uma contagem',
+  'Count the whole warehouse, or tap one or more categories. A main category includes its sub-categories.':
+    'Conte o depósito inteiro ou toque em uma ou mais categorias. Uma categoria principal inclui suas subcategorias.',
+  'Whole warehouse': 'Depósito inteiro', 'Start count': 'Iniciar contagem', 'In progress': 'Em andamento', 'Confirmed': 'Confirmada', 'Cancelled': 'Cancelada',
+  '{d} of {n} counted': '{d} de {n} contadas', '{n} differences': '{n} diferenças', 'No counts yet.': 'Nenhuma contagem ainda.', 'All counts': 'Todas as contagens',
+  'started {d}': 'iniciada {d}', 'Find a part': 'Encontrar peça', 'Show expected': 'Mostrar esperado', 'Not counted yet': 'Ainda não contadas',
+  'Print count sheet': 'Imprimir folha de contagem', 'Expected': 'Esperado', 'Counted': 'Contado', 'Review and confirm': 'Revisar e confirmar',
+  'Cancel count': 'Cancelar contagem', '{n} differences so far': '{n} diferenças até agora', 'Confirmed {d}': 'Confirmada {d}',
+  'Count cancelled. Stock not changed.': 'Contagem cancelada. Estoque não alterado.', 'Confirm count': 'Confirmar contagem',
+  '{n} lines counted, {d} with a difference.': '{n} linhas contadas, {d} com diferença.',
+  '{n} lines not counted. Their stock stays as it is.': '{n} linhas não contadas. O estoque delas continua igual.',
+  "Differences are saved as count adjustments. This can't be undone, but later corrections are just new adjustments.":
+    'As diferenças são salvas como ajustes de contagem. Isso não pode ser desfeito, mas correções depois são só novos ajustes.',
+  'Back': 'Voltar', 'Count confirmed: {d} adjustments made': 'Contagem confirmada: {d} ajustes feitos',
+  'Stock moved while this count was open': 'O estoque mudou enquanto a contagem estava aberta',
+  'expected {e} at the start, {s} now, you counted {c}': 'esperado {e} no início, {s} agora, você contou {c}',
+  'If you counted after those movements, confirm: stock will be set to what you counted.': 'Se você contou depois dessas movimentações, confirme: o estoque ficará igual ao que você contou.',
+  'Yes, set stock to what I counted': 'Sim, usar o que eu contei', 'Count sheet': 'Folha de contagem',
+  'count started': 'contagem iniciada', 'count confirmed': 'contagem confirmada', 'count cancelled': 'contagem cancelada',
+  'There are no parts to count in that choice': 'Não há peças para contar nessa escolha', 'Count not found': 'Contagem não encontrada',
+  'This count is already finished': 'Esta contagem já foi finalizada', 'Nothing has been counted yet': 'Nada foi contado ainda',
+  'Count must be a whole number': 'A contagem deve ser um número inteiro',
 };
 
 // Server messages with names or numbers in them

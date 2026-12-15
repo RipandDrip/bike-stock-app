@@ -105,10 +105,11 @@ function pageMenu() {
       <a class="ybox" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small></a>
       <a class="ybox" href="#/orders"><b>${t('Orders')}</b><small>${t('Ordered → received')}</small></a>
       <a class="ybox" href="#/send"><b>${t('Send to shop')}</b><small>${t('Stock out to the shops')}</small></a>
+      <a class="ybox" href="#/counts"><b>${t('Stock counts')}</b><small>${t('Count, compare, correct')}</small></a>
       <a class="ybox" href="#/categories"><b>${t('Categories')}</b><small>${t('Bikes, groups & number ranges')}</small></a>
       <a class="ybox" href="#/settings"><b>${t('Settings')}</b><small>${t('Shops, backups, history')}</small></a>
     </nav>
-    <p class="note" style="margin-top:28px">${t('Coming next: stock counts and reports.')}</p>`;
+    <p class="note" style="margin-top:28px">${t('Coming next: reports.')}</p>`;
 }
 
 // ===================== PARTS =====================
@@ -355,7 +356,7 @@ async function partHistory(el, p) {
 }
 
 // One readable line for a change-log entry
-const LOG_TABLE = { orders: 'Order', deliveries: 'Delivery', shipments: 'Sent to shop', parts: 'Part', variants: 'Version', categories: 'Category', photos: 'Photo', moves: 'Stock', settings: 'Settings', users: 'Account', backup: 'Backup' };
+const LOG_TABLE = { counts: 'Stock count', orders: 'Order', deliveries: 'Delivery', shipments: 'Sent to shop', parts: 'Part', variants: 'Version', categories: 'Category', photos: 'Photo', moves: 'Stock', settings: 'Settings', users: 'Account', backup: 'Backup' };
 const FIELD_NAME = { part_no: 'Part ID', name: 'Name', order_name: 'Order name', category_id: 'Category', cost_pence: 'Cost price', sell_pence: 'Sell price',
   notes: 'Notes', colour: 'Colour', sku: 'SKU', range_from: 'Range from', range_to: 'Range to', shops: 'Shops' };
 function logVal(k, v) {
@@ -372,7 +373,7 @@ function logText(r) {
     const ch = Object.entries(d).filter(([k, v]) => v && typeof v === 'object' && 'from' in v);
     return `${thing}: ` + (ch.length ? ch.map(([k, v]) => `${t(FIELD_NAME[k] || k)} ${logVal(k, v.from)} → ${logVal(k, v.to)}`).join('; ') : t('changed'));
   }
-  const bits = [d.order_no ? ordNo(d.order_no) : null, d.ship_no ? sendNo(d.ship_no) : null, d.shop, d.part_no, d.name, d.sku, d.qty !== undefined ? (d.qty > 0 ? '+' : '') + d.qty : null, d.reason ? t(REASONS.find(([k]) => k === d.reason)?.[1] || d.reason) : null].filter((x) => x !== null && x !== undefined);
+  const bits = [d.order_no ? ordNo(d.order_no) : null, d.ship_no ? sendNo(d.ship_no) : null, d.count_no ? countNo(d.count_no) : null, d.scope, d.shop, d.part_no, d.name, d.sku, d.qty !== undefined ? (d.qty > 0 ? '+' : '') + d.qty : null, d.reason ? t(REASONS.find(([k]) => k === d.reason)?.[1] || d.reason) : null].filter((x) => x !== null && x !== undefined);
   return `${thing}: ${t(r.action)}${bits.length ? ' – ' + bits.join(' · ') : ''}`;
 }
 
@@ -957,6 +958,178 @@ async function pageSend() {
   } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
 }
 
+// ===================== STOCK COUNTS =====================
+const countNo = (n) => 'COUNT-' + String(n).padStart(4, '0');
+async function pageCounts(id) {
+  if (id) return countScreen(id);
+  app.innerHTML = `<h1>${t('Stock counts')}</h1><div id="form"></div><ul class="list" id="list"><li class="empty">${t('Loading…')}</li></ul>`;
+  const formEl = document.getElementById('form'), listEl = document.getElementById('list');
+  try { await loadCats(); } catch (e) { formEl.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  const picked = new Set();
+  formEl.innerHTML = `<form class="panel" novalidate><h2>${t('Start a count')}</h2>
+    <p class="note">${t('Count the whole warehouse, or tap one or more categories. A main category includes its sub-categories.')}</p>
+    <div class="toggles" data-cats><button type="button" class="tgl" data-all aria-pressed="true">${t('Whole warehouse')}</button></div>
+    ${mainCats().map((m) => `<div class="toggles" data-cats><button type="button" class="tgl" data-c="${m.id}" aria-pressed="false"><b>${esc(m.name)}</b></button>
+      ${subCats(m.id).map((s) => `<button type="button" class="tgl" data-c="${s.id}" data-parent="${m.id}" aria-pressed="false">${esc(s.name)}</button>`).join('')}</div>`).join('')}
+    <label>${t('Note (optional)')}<input name="note" type="text" maxlength="500"></label>
+    <div class="actions"><button type="submit" class="ybox small">${t('Start count')}</button></div></form>`;
+  const f = formEl.querySelector('form');
+  const sync = () => {
+    f.querySelector('[data-all]').setAttribute('aria-pressed', String(!picked.size));
+    f.querySelectorAll('[data-c]').forEach((b) => {
+      const parentOn = b.dataset.parent && picked.has(b.dataset.parent);
+      b.setAttribute('aria-pressed', String(picked.has(b.dataset.c) || !!parentOn));
+    });
+  };
+  f.onclick = (ev) => {
+    const b = ev.target.closest('[data-c],[data-all]'); if (!b) return;
+    if (b.hasAttribute('data-all')) picked.clear();
+    else if (b.dataset.parent && picked.has(b.dataset.parent)) return;
+    else if (picked.has(b.dataset.c)) picked.delete(b.dataset.c);
+    else { picked.add(b.dataset.c); if (!b.dataset.parent) subCats(b.dataset.c).forEach((s) => picked.delete(s.id)); }
+    sync();
+  };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const r = await api('counts', { method: 'POST', body: { category_ids: [...picked], note: f.elements.note.value } });
+      location.hash = '#/counts/' + r.id;
+    } catch (e) { toast(e.message); }
+  };
+  try {
+    const list = await api('counts');
+    const ST = { open: [t('In progress'), 'amber'], done: [t('Confirmed'), 'ok'], cancelled: [t('Cancelled'), 'grey'] };
+    listEl.innerHTML = list.length ? list.map((c) => `<li class="card"><a class="head" href="#/counts/${c.id}" style="text-decoration:none"><div>
+      <div class="title">${countNo(c.count_no)} · ${esc(niceDateTime(c.started_at))}<span class="badge ${ST[c.status][1]}">${esc(ST[c.status][0])}</span></div>
+      <div class="sub">${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${t('{d} of {n} counted', { d: c.done, n: c.lines })}${c.status === 'done' ? ' · ' + t('{n} differences', { n: c.diffs }) : ''}${c.note ? ' · ' + esc(c.note) : ''}</div>
+      </div></a></li>`).join('') : `<li class="empty">${t('No counts yet.')}</li>`;
+  } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
+}
+
+async function countScreen(id) {
+  app.innerHTML = `<p class="note">${t('Loading…')}</p>`;
+  let c;
+  try { [c] = await Promise.all([api('counts/' + id), CATS.length ? null : loadCats()]); } catch (e) { app.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  const open = c.status === 'open';
+  let showExp = true, q = '', onlyLeft = false;
+  app.innerHTML = `<div class="page-head"><h1>${countNo(c.count_no)}</h1><a class="btn-plain" href="#/counts">← ${t('All counts')}</a></div>
+    <p class="note">${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${t('started {d}', { d: niceDateTime(c.started_at) })}${c.note ? ' · ' + esc(c.note) : ''}</p>
+    <div id="sum" class="info" style="margin:12px 0"></div>
+    <input type="search" id="q" placeholder="${esc(t('Find a part'))}" style="margin-bottom:10px">
+    <div class="chips"><button type="button" class="chip" data-x="exp" aria-pressed="true">${t('Show expected')}</button>
+      ${open ? `<button type="button" class="chip" data-x="left" aria-pressed="false">${t('Not counted yet')}</button>` : ''}
+      <button type="button" class="chip" data-x="print">🖨 ${t('Print count sheet')}</button></div>
+    <table class="vt count-t"><thead><tr><th>${t('Part')}</th><th class="num exp">${t('Expected')}</th><th class="num">${t('Counted')}</th><th class="num">${t('Difference')}</th></tr></thead><tbody></tbody></table>
+    <div id="confirm"></div>
+    ${open ? `<div class="actions"><button type="button" class="ybox small" data-act="confirm">${t('Review and confirm')}</button>
+      <button type="button" class="btn-plain btn-danger" data-act="cancel">${t('Cancel count')}</button></div>` : ''}`;
+  const tbody = app.querySelector('tbody'), sum = app.querySelector('#sum');
+  const base = (l) => (c.status === 'done' ? (l.stock_at_confirm ?? l.expected) : l.expected);
+  function summary() {
+    const done = c.lines.filter((l) => l.counted !== null);
+    const diffs = done.filter((l) => l.counted !== base(l));
+    sum.innerHTML = `<h3>${t('{d} of {n} counted', { d: done.length, n: c.lines.length })}</h3>${t('{n} differences so far', { n: diffs.length })}${c.status === 'done' ? ' · ' + t('Confirmed {d}', { d: niceDateTime(c.finished_at) }) : ''}`;
+  }
+  function row(l) {
+    const d = l.counted === null ? '' : l.counted - base(l);
+    return `<tr data-id="${l.id}"><td>${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
+      <td class="num exp">${base(l)}</td>
+      <td class="num">${open ? `<input type="number" inputmode="numeric" min="0" step="1" value="${l.counted ?? ''}" data-line="${l.id}" aria-label="${esc(t('Counted'))}">` : (l.counted ?? '–')}</td>
+      <td class="num diff ${d !== '' && d !== 0 ? 'neg' : ''}">${d === '' ? '' : d > 0 ? '+' + d : d === 0 ? '✓' : d}</td></tr>`;
+  }
+  function draw() {
+    const s = q.trim().toLowerCase();
+    const rows = c.lines.filter((l) => (!onlyLeft || l.counted === null) && (!s || [l.part_no, l.name, l.sku, l.colour].some((x) => String(x || '').toLowerCase().includes(s))));
+    tbody.innerHTML = rows.map(row).join('') || `<tr><td colspan="4" class="note">${t('No parts match.')}</td></tr>`;
+    app.querySelector('.count-t').classList.toggle('hide-exp', !showExp);
+    summary();
+  }
+  draw();
+  app.querySelector('#q').addEventListener('input', (ev) => { q = ev.target.value; draw(); });
+  app.querySelector('.chips').onclick = (ev) => {
+    const b = ev.target.closest('[data-x]'); if (!b) return;
+    if (b.dataset.x === 'print') return printCountSheet(c, showExp);
+    if (b.dataset.x === 'exp') showExp = !showExp;
+    if (b.dataset.x === 'left') onlyLeft = !onlyLeft;
+    b.setAttribute('aria-pressed', String(b.dataset.x === 'exp' ? showExp : onlyLeft));
+    draw();
+  };
+  // Save each number as it's typed (a moment after you stop)
+  const pending = new Map(); let timer;
+  async function flush() {
+    if (!pending.size) return;
+    const lines = [...pending.entries()].map(([lid, counted]) => ({ id: lid, counted }));
+    pending.clear();
+    try { await api(`counts/${id}/lines`, { method: 'PUT', body: { lines } }); } catch (e) { toast(e.message); }
+  }
+  tbody.addEventListener('input', (ev) => {
+    const lid = ev.target.dataset.line; if (!lid) return;
+    const l = c.lines.find((x) => x.id === lid);
+    l.counted = ev.target.value === '' ? null : Number(ev.target.value);
+    pending.set(lid, ev.target.value === '' ? null : ev.target.value);
+    const tr = ev.target.closest('tr'); const d = l.counted === null ? '' : l.counted - base(l);
+    const cell = tr.querySelector('.diff'); cell.textContent = d === '' ? '' : d > 0 ? '+' + d : d === 0 ? '✓' : d; cell.classList.toggle('neg', d !== '' && d !== 0);
+    summary();
+    clearTimeout(timer); timer = setTimeout(flush, 700);
+  });
+  tbody.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || !ev.target.dataset.line) return;
+    ev.preventDefault();
+    const inputs = [...tbody.querySelectorAll('[data-line]')]; const i = inputs.indexOf(ev.target);
+    if (inputs[i + 1]) inputs[i + 1].focus(); else ev.target.blur();
+  });
+  window.addEventListener('hashchange', flush, { once: true });
+  const confirmEl = app.querySelector('#confirm');
+  app.addEventListener('click', async (ev) => {
+    const act = ev.target.closest('[data-act]')?.dataset.act; if (!act) return;
+    if (act === 'cancel') {
+      await flush();
+      try { await api(`counts/${id}/cancel`, { method: 'POST', body: {} }); toast(t('Count cancelled. Stock not changed.')); location.hash = '#/counts'; } catch (e) { toast(e.message); }
+    }
+    if (act === 'confirm') {
+      await flush();
+      const done = c.lines.filter((l) => l.counted !== null), diffs = done.filter((l) => l.counted !== l.expected);
+      const left = c.lines.length - done.length;
+      confirmEl.innerHTML = `<div class="panel"><h2>${t('Confirm count')}</h2>
+        <p>${t('{n} lines counted, {d} with a difference.', { n: done.length, d: diffs.length })}</p>
+        ${left ? `<p class="check bad">${t('{n} lines not counted. Their stock stays as it is.', { n: left })}</p>` : ''}
+        ${diffs.length ? `<table class="vt"><tbody>${diffs.map((l) => `<tr><td>${esc(l.sku)} ${esc(l.name)}</td><td class="num">${l.expected} → ${l.counted}</td><td class="num neg">${l.counted - l.expected > 0 ? '+' : ''}${l.counted - l.expected}</td></tr>`).join('')}</tbody></table>` : ''}
+        <p class="note">${t('Differences are saved as count adjustments. This can\'t be undone, but later corrections are just new adjustments.')}</p>
+        <div data-moved></div>
+        <div class="actions"><button type="button" class="ybox small" data-act="do-confirm">${t('Confirm count')}</button><button type="button" class="btn-plain" data-act="close-c">${t('Back')}</button></div></div>`;
+      confirmEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (act === 'close-c') confirmEl.innerHTML = '';
+    if (act === 'do-confirm' || act === 'force-confirm') {
+      try {
+        const r = await api(`counts/${id}/confirm`, { method: 'POST', body: { confirm: act === 'force-confirm' } });
+        toast(t('Count confirmed: {d} adjustments made', { d: r.differences }));
+        countScreen(id);
+      } catch (e) {
+        if (e.status === 409) {
+          confirmEl.querySelector('[data-moved]').innerHTML = `<div class="info"><h3>${t('Stock moved while this count was open')}</h3>
+            <ul>${e.data.moved.map((m) => `<li>${esc(m.sku)} ${esc(m.name)}: ${t('expected {e} at the start, {s} now, you counted {c}', { e: m.expected, s: m.stock_now, c: m.counted })}</li>`).join('')}</ul>
+            <p>${t('If you counted after those movements, confirm: stock will be set to what you counted.')}</p>
+            <div class="actions"><button type="button" class="ybox small" data-act="force-confirm">${t('Yes, set stock to what I counted')}</button></div></div>`;
+        } else toast(e.message);
+      }
+    }
+  });
+}
+
+function printCountSheet(c, withExpected) {
+  const w = window.open('', '_blank');
+  if (!w) return toast(t('Allow pop-ups to print'));
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${countNo(c.count_no)}</title>
+    <style>body{font:13px/1.35 system-ui,sans-serif;margin:20px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #888;padding:5px 6px;text-align:left}
+    .n{text-align:right}.box{width:90px}h1{font-size:18px;margin:0 0 4px}p{margin:0 0 10px}tr{page-break-inside:avoid}</style></head><body>
+    <h1>${t('Count sheet')} ${countNo(c.count_no)}</h1><p>${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${esc(niceDateTime(c.started_at))}</p>
+    <table><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Colour')}</th><th>SKU</th>${withExpected ? `<th class="n">${t('Expected')}</th>` : ''}<th class="box">${t('Counted')}</th></tr></thead>
+    <tbody>${c.lines.map((l) => `<tr><td>${esc(l.part_no)}</td><td>${esc(l.name)}</td><td>${esc(versionName(l))}</td><td>${esc(l.sku)}</td>${withExpected ? `<td class="n">${l.expected}</td>` : ''}<td></td></tr>`).join('')}</tbody></table>
+    <script>print()<\/script></body></html>`);
+  w.document.close();
+}
+
 // ===================== CATEGORIES =====================
 async function pageCategories() {
   app.innerHTML = `
@@ -1253,6 +1426,7 @@ function route() {
   else if (page === 'categories') pageCategories();
   else if (page === 'orders') pageOrders();
   else if (page === 'send') pageSend();
+  else if (page === 'counts') pageCounts(sub);
   else if (page === 'settings') pageSettings(sub);
   else pageMenu();
   window.scrollTo(0, 0);
