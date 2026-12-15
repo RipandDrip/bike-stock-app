@@ -114,7 +114,8 @@ const F = { q: '', top: '', sub: '', cond: 'all', arch: false };
 
 async function pageParts() {
   app.innerHTML = `
-    <div class="page-head"><h1>${t('Parts')}</h1><button class="ybox small" id="add" type="button">+ ${t('New part')}</button></div>
+    <div class="page-head"><h1>${t('Parts')}</h1><span class="cat-btns"><button class="btn-plain" id="imp" type="button">📥 ${t('Import from Excel')}</button>
+      <button class="ybox small" id="add" type="button">+ ${t('New part')}</button></span></div>
     <input id="q" type="search" placeholder="${esc(t('Search: name, order name, Part ID or SKU'))}" value="${esc(F.q)}" style="margin-bottom:14px">
     <div id="filters"></div>
     <div id="form"></div>
@@ -126,8 +127,10 @@ async function pageParts() {
   if (!mainCats().length) {
     listEl.innerHTML = `<li class="empty">${t('Start by adding your categories.')} <a href="#/categories">${t('Go to Categories')}</a></li>`;
     document.getElementById('add').hidden = true;
+    document.getElementById('imp').hidden = true;
     return;
   }
+  document.getElementById('imp').onclick = () => importPanel(formEl, async () => { await loadParts(); render(); });
   document.getElementById('add').onclick = () => openPartForm(formEl, null, async () => { await loadParts(); render(); });
   const q = document.getElementById('q');
   q.addEventListener('input', () => { F.q = q.value; render(); });
@@ -528,6 +531,136 @@ function openPartForm(formEl, p, done) {
       toast(e.message);
       if (!isNew) { await loadParts(); }
     } finally { btn.disabled = false; }
+  };
+}
+
+// ===================== IMPORT (Excel saved as CSV) =====================
+// Columns (any order, names not case-sensitive): ID, Name, Order name, Colour, Quantity, Cost, Sell, SKU.
+// Rows with the same ID and different colours become one part with colour options.
+// The category comes from the ID's number range. Quantity becomes "Opening stock".
+function parseCsv(textIn) {
+  const txt = textIn.replace(/^﻿/, '');
+  const first = txt.split(/\r?\n/)[0] || '';
+  const sep = (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < txt.length; i++) {
+    const ch = txt[i];
+    if (q) {
+      if (ch === '"' && txt[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') q = false;
+      else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && txt[i + 1] === '\n') i++;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim() !== ''));
+}
+const IMPORT_COLS = {
+  part_no: ['id', 'part id', 'part no', 'part number', 'code'], name: ['name', 'part name', 'description'],
+  order_name: ['order name', 'factory name', 'supplier name'], colour: ['colour', 'color', 'cor'],
+  qty: ['quantity', 'qty', 'stock', 'quantidade'], cost: ['cost', 'cost price', 'custo'], sell: ['sell', 'sell price', 'price', 'venda'], sku: ['sku'],
+};
+function categoryForId(no) {
+  const n = Number(no);
+  const hits = CATS.filter((c) => !c.deleted && c.range_from !== null && n >= c.range_from && n <= c.range_to);
+  return hits.find((c) => c.parent_id) || hits[0] || null;
+}
+function buildImport(rows) {
+  const head = rows[0].map((h) => h.trim().toLowerCase());
+  const col = {};
+  for (const [k, names] of Object.entries(IMPORT_COLS)) col[k] = head.findIndex((h) => names.includes(h));
+  const problems = [];
+  if (col.part_no < 0) problems.push(t('No "ID" column found'));
+  if (col.name < 0) problems.push(t('No "Name" column found'));
+  if (problems.length) return { parts: [], problems, warnings: [] };
+  const warnings = [];
+  const byId = new Map();
+  const existing = new Set(PARTS.map((p) => p.part_no));
+  const get = (r, k) => (col[k] >= 0 ? String(r[col[k]] ?? '').trim() : '');
+  rows.slice(1).forEach((r, i) => {
+    const line = i + 2;
+    const no = get(r, 'part_no').replace(/\.0+$/, '');
+    const name = get(r, 'name');
+    if (!no) { problems.push(t('Row {r}: missing ID', { r: line })); return; }
+    if (!/^\d{1,6}$/.test(no)) { problems.push(t('Row {r}: ID "{x}" is not a number', { r: line, x: no })); return; }
+    if (existing.has(no)) { problems.push(t('Row {r}: ID {x} is already in the app', { r: line, x: no })); return; }
+    const qtyTxt = get(r, 'qty');
+    const qty = qtyTxt === '' ? 0 : Number(qtyTxt);
+    if (!Number.isInteger(qty) || qty < 0) { problems.push(t('Row {r}: quantity "{x}" is not a whole number', { r: line, x: qtyTxt })); return; }
+    const cost = toPence(get(r, 'cost')), sell = toPence(get(r, 'sell'));
+    if (cost === undefined) { problems.push(t('Row {r}: cost "{x}" looks wrong', { r: line, x: get(r, 'cost') })); return; }
+    if (sell === undefined) { problems.push(t('Row {r}: sell price "{x}" looks wrong', { r: line, x: get(r, 'sell') })); return; }
+    let p = byId.get(no);
+    if (!p) {
+      if (!name) { problems.push(t('Row {r}: missing name', { r: line })); return; }
+      const cat = categoryForId(no);
+      if (!cat) { problems.push(t('Row {r}: no category has a range that includes ID {x}', { r: line, x: no })); return; }
+      p = { part_no: no, name, order_name: get(r, 'order_name'), category_id: cat.id, cost_pence: cost, sell_pence: sell, variants: [], line };
+      byId.set(no, p);
+    } else if (name && name.toLowerCase() !== p.name.toLowerCase()) {
+      warnings.push(t('Row {r}: ID {x} has a different name ("{n}"); keeping "{k}"', { r: line, x: no, n: name, k: p.name }));
+    }
+    const colour = get(r, 'colour');
+    if (p.variants.some((v) => v.colour.toLowerCase() === colour.toLowerCase())) { problems.push(t('Row {r}: ID {x} is listed twice{c}', { r: line, x: no, c: colour ? ' (' + colour + ')' : '' })); return; }
+    if (p.variants.length && (!colour || !p.variants[0].colour)) { problems.push(t('Row {r}: ID {x} has several rows, so each needs a colour', { r: line, x: no })); return; }
+    p.variants.push({ colour, sku: get(r, 'sku'), opening_qty: qty });
+  });
+  // SKUs must be unique across the file and the app
+  const skus = new Map(PARTS.flatMap((p) => p.variants.map((v) => [v.sku, p.part_no])));
+  for (const p of byId.values()) for (const v of p.variants) {
+    const sku = (v.sku || skuFor(p.part_no, v.colour, false)).toUpperCase().replace(/\s+/g, '-');
+    if (skus.has(sku)) problems.push(t('SKU {s} is used twice', { s: sku }));
+    skus.set(sku, p.part_no);
+  }
+  return { parts: [...byId.values()], problems, warnings };
+}
+function importPanel(formEl, done) {
+  formEl.innerHTML = `<div class="panel"><h2>📥 ${t('Import from Excel')}</h2>
+    <ol class="note steps">
+      <li>${t('In Excel, make sure row 1 has the column names: ID, Name, Quantity, Cost, Sell, Colour (Order name and SKU are optional).')}</li>
+      <li>${t('A part with several colours: one row per colour, same ID.')}</li>
+      <li>${t('Click File → Save a copy (or Save As) → choose "CSV UTF-8 (Comma delimited) (*.csv)" → Save.')}</li>
+      <li>${t('Choose that .csv file below. Nothing is saved until you press Import.')}</li>
+    </ol>
+    <p class="note">${t('Each part gets its category from its ID and the categories\' number ranges, so set those up first.')}</p>
+    <label class="ybox small file-btn">${t('Choose CSV file')}<input type="file" accept=".csv,text/csv" hidden></label>
+    <div data-out></div>
+    <div class="actions"><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div></div>`;
+  formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const out = formEl.querySelector('[data-out]');
+  formEl.querySelector('[data-act=x]').onclick = () => { formEl.innerHTML = ''; };
+  formEl.querySelector('input[type=file]').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    if (/\.xlsx?$/i.test(file.name)) { out.innerHTML = `<p class="check bad">${t('That is an Excel file. Save it as CSV first (step 3).')}</p>`; return; }
+    let res;
+    try { await loadCats(); await loadParts(); res = buildImport(parseCsv(await file.text())); } catch (e) { out.innerHTML = `<p class="check bad">${esc(e.message)}</p>`; return; }
+    const units = res.parts.reduce((a, p) => a + p.variants.reduce((b, v) => b + v.opening_qty, 0), 0);
+    out.innerHTML = `
+      ${res.problems.length ? `<div class="info"><h3>${t('Fix these in Excel, save again and re-choose the file')}</h3><ul>${res.problems.slice(0, 60).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>${res.problems.length > 60 ? `<p>${t('…and {n} more', { n: res.problems.length - 60 })}</p>` : ''}</div>` : ''}
+      ${res.warnings.length ? `<div class="info"><h3>${t('Check')}</h3><ul>${res.warnings.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+      <p class="check">${t('{n} parts ({v} colour lines, {u} units) ready to import.', { n: res.parts.length, v: res.parts.reduce((a, p) => a + p.variants.length, 0), u: units })}</p>
+      <table class="vt"><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Category')}</th><th>${t('Colour')}</th><th class="num">${t('Qty')}</th></tr></thead>
+      <tbody>${res.parts.slice(0, 300).map((p) => p.variants.map((v, i) => `<tr><td>${i ? '' : esc(p.part_no)}</td><td>${i ? '' : esc(p.name)}</td><td>${i ? '' : esc(catPath(p.category_id))}</td><td>${esc(v.colour || '–')}</td><td class="num">${v.opening_qty}</td></tr>`).join('')).join('')}</tbody></table>
+      ${!res.problems.length && res.parts.length ? `<div class="actions"><button type="button" class="ybox small" data-act="go">${t('Import {n} parts', { n: res.parts.length })}</button></div>` : ''}
+      <p class="note" data-prog></p>`;
+    const go = out.querySelector('[data-act=go]');
+    if (!go) return;
+    go.onclick = async () => {
+      go.disabled = true;
+      const prog = out.querySelector('[data-prog]');
+      let ok = 0; const failed = [];
+      for (const p of res.parts) {
+        try { await api('parts', { method: 'POST', body: { ...p, note: undefined } }); ok++; } catch (e) { failed.push(`${p.part_no}: ${e.message}`); }
+        prog.textContent = t('Imported {n} of {m}…', { n: ok + failed.length, m: res.parts.length });
+      }
+      prog.innerHTML = `${esc(t('Done: {n} parts imported.', { n: ok }))}${failed.length ? `<br><span class="neg">${esc(t('Not imported:'))} ${failed.map(esc).join('<br>')}</span>` : ''}`;
+      await done();
+    };
   };
 }
 

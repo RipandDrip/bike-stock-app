@@ -119,6 +119,27 @@ const PT = {
   'Photo is too large': 'A foto é grande demais', 'Photo must be JPEG, PNG or WebP': 'A foto deve ser JPEG, PNG ou WebP',
   'That Part ID or SKU is already used': 'Esse ID de peça ou SKU já está em uso', 'Enter both shop names': 'Digite os nomes das duas lojas',
   'Too many colours': 'Cores demais', 'Request refused': 'Pedido recusado', 'Bad request': 'Pedido inválido',
+  // import
+  'Import from Excel': 'Importar do Excel', 'No "ID" column found': 'Coluna "ID" não encontrada', 'No "Name" column found': 'Coluna "Name" não encontrada',
+  'Row {r}: missing ID': 'Linha {r}: falta o ID', 'Row {r}: ID "{x}" is not a number': 'Linha {r}: o ID "{x}" não é um número',
+  'Row {r}: ID {x} is already in the app': 'Linha {r}: o ID {x} já está no app',
+  'Row {r}: quantity "{x}" is not a whole number': 'Linha {r}: a quantidade "{x}" não é um número inteiro',
+  'Row {r}: cost "{x}" looks wrong': 'Linha {r}: o custo "{x}" parece errado', 'Row {r}: sell price "{x}" looks wrong': 'Linha {r}: o preço de venda "{x}" parece errado',
+  'Row {r}: missing name': 'Linha {r}: falta o nome', 'Row {r}: no category has a range that includes ID {x}': 'Linha {r}: nenhuma categoria tem uma faixa que inclua o ID {x}',
+  'Row {r}: ID {x} has a different name ("{n}"); keeping "{k}"': 'Linha {r}: o ID {x} tem outro nome ("{n}"); mantendo "{k}"',
+  'Row {r}: ID {x} is listed twice{c}': 'Linha {r}: o ID {x} aparece duas vezes{c}',
+  'Row {r}: ID {x} has several rows, so each needs a colour': 'Linha {r}: o ID {x} tem várias linhas, então cada uma precisa de uma cor',
+  'SKU {s} is used twice': 'O SKU {s} é usado duas vezes',
+  'In Excel, make sure row 1 has the column names: ID, Name, Quantity, Cost, Sell, Colour (Order name and SKU are optional).':
+    'No Excel, a linha 1 deve ter os nomes das colunas: ID, Name, Quantity, Cost, Sell, Colour (Order name e SKU são opcionais).',
+  'A part with several colours: one row per colour, same ID.': 'Peça com várias cores: uma linha por cor, com o mesmo ID.',
+  'Click File → Save a copy (or Save As) → choose "CSV UTF-8 (Comma delimited) (*.csv)" → Save.': 'Clique em Arquivo → Salvar uma cópia (ou Salvar como) → escolha "CSV UTF-8 (separado por vírgulas) (*.csv)" → Salvar.',
+  'Choose that .csv file below. Nothing is saved until you press Import.': 'Escolha esse arquivo .csv abaixo. Nada é salvo até você clicar em Importar.',
+  "Each part gets its category from its ID and the categories' number ranges, so set those up first.": 'Cada peça recebe a categoria pelo ID e pelas faixas de números das categorias, então configure-as primeiro.',
+  'Choose CSV file': 'Escolher arquivo CSV', 'That is an Excel file. Save it as CSV first (step 3).': 'Esse é um arquivo do Excel. Salve como CSV primeiro (passo 3).',
+  'Fix these in Excel, save again and re-choose the file': 'Corrija isto no Excel, salve de novo e escolha o arquivo outra vez',
+  '…and {n} more': '…e mais {n}', 'Check': 'Confira', '{n} parts ({v} colour lines, {u} units) ready to import.': '{n} peças ({v} linhas de cor, {u} unidades) prontas para importar.',
+  'Import {n} parts': 'Importar {n} peças', 'Imported {n} of {m}…': 'Importadas {n} de {m}…', 'Done: {n} parts imported.': 'Pronto: {n} peças importadas.', 'Not imported:': 'Não importadas:',
 };
 
 // Server messages with names or numbers in them

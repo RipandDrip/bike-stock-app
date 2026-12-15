@@ -362,14 +362,14 @@ dl.det dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .empty { color: var(--muted); padding: 16px 0; }
 
 /* form panel, as the website's white boxes */
-form.panel {
+form.panel, div.panel {
   background: var(--panel);
   border: 4px solid var(--ink);
   box-shadow: 6px 6px 0 var(--ink);
   padding: 20px 20px 22px;
   margin-bottom: 26px;
 }
-form.panel h2 { font: var(--ban); font-size: 22px; text-transform: uppercase; margin-bottom: 14px; }
+form.panel h2, div.panel h2 { font: var(--ban); font-size: 22px; text-transform: uppercase; margin-bottom: 14px; }
 label { display: block; font-weight: 700; font-size: 15px; margin-bottom: 12px; }
 label.dim { opacity: .5; }
 input, textarea, select {
@@ -921,3 +921,5 @@ table.vt .num { text-align: right; white-space: nowrap; }
 .sub-form:empty { display: none; }
 .sub-form { margin-top: 12px; }
 @media (max-width: 900px) { #cats, .list, #form, .sub-form { margin-right: 22px; } }
+ol.steps { padding-left: 1.3em; margin: 6px 0 10px; }
+ol.steps li { margin-bottom: 4px; }
