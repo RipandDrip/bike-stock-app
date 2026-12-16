@@ -648,17 +648,24 @@ const ptError = (e) => (/limit|quota|neuron|429|capacity|exceeded/i.test(String(
 async function handleTranslate(request, db, env) {
   if (request.method === 'GET') return json({ left: await leftToTranslate(db) });
   if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+  // a batch of 10 is translated at the same time (one after another took about a second each)
+  const BATCH = 10;
   let done = 0, error = null;
+  const run = async (jobs) => {
+    const res = await Promise.allSettled(jobs.map((f) => f()));
+    done += res.filter((x) => x.status === 'fulfilled').length;
+    const bad = res.find((x) => x.status === 'rejected');
+    if (bad) throw bad.reason;
+  };
   try {
-    const cats = (await db.prepare(`SELECT id, name FROM categories WHERE ${CAT_TODO} LIMIT 15`).all()).results;
-    for (const c of cats) {
+    const cats = (await db.prepare(`SELECT id, name FROM categories WHERE ${CAT_TODO} LIMIT ${BATCH}`).all()).results;
+    await run(cats.map((c) => async () => {
       const pt = await toPt(env, c.name);
       await db.prepare('UPDATE categories SET name_pt = ?, pt_src = ? WHERE id = ? AND name = ?').bind(pt, c.name, c.id, c.name).run();
-      done++;
-    }
-    if (done < 15) {
-      const { results } = await db.prepare(`SELECT id FROM parts WHERE ${PT_TODO} ORDER BY CAST(part_no AS INTEGER) LIMIT ?`).bind(15 - done).all();
-      for (const r of results) { await translatePart(env, db, r.id); done++; }
+    }));
+    if (done < BATCH) {
+      const { results } = await db.prepare(`SELECT id FROM parts WHERE ${PT_TODO} ORDER BY CAST(part_no AS INTEGER) LIMIT ?`).bind(BATCH - done).all();
+      await run(results.map((r) => () => translatePart(env, db, r.id)));
     }
   } catch (e) { console.error('translate', e); error = ptError(e); }
   return json({ done, left: await leftToTranslate(db), error });
