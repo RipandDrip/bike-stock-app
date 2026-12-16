@@ -289,7 +289,7 @@ function partDetails(el, p, refresh, formEl, render) {
   el.onclick = async (ev) => {
     const act = ev.target.closest('[data-act]')?.dataset.act;
     if (!act || act === 'photo') return;
-    if (act === 'edit') { openPartForm(formEl, p, async () => { await loadParts(); render(); }); return; }
+    if (act === 'edit') return editInPlace(el, p, refresh);
     if (act === 'used') return usedForm(sub, p, refresh);
     if (act === 'adjust') return adjustForm(sub, p, refresh);
     if (act === 'hist') return partHistory(sub, p);
@@ -432,7 +432,23 @@ function logText(r) {
 }
 
 // New / edit part. Versions = the part's colours (each has its own SKU and stock).
-function openPartForm(formEl, p, done) {
+// Edit swaps the open card for its form; Cancel or Save swaps it back, keeping the card where it was on screen
+function editInPlace(det, p, refresh) {
+  const card = det.closest('.card'), head = card.querySelector('.head');
+  const y = card.getBoundingClientRect().top;
+  const box = document.createElement('div');
+  box.className = 'inplace';
+  head.hidden = true; det.hidden = true;
+  card.appendChild(box);
+  const keep = () => {
+    const c = document.querySelector(`.card[data-id="${p.id}"]`);
+    if (c) window.scrollBy(0, c.getBoundingClientRect().top - y);
+  };
+  const hold = () => { keep(); requestAnimationFrame(keep); setTimeout(keep, 300); };
+  openPartForm(box, p, async () => { box.remove(); await refresh(); hold(); }, () => { box.remove(); head.hidden = false; det.hidden = false; hold(); });
+  hold();
+}
+function openPartForm(formEl, p, done, onCancel) {
   const isNew = !p;
   const vs = isNew ? [] : liveVariants(p);
   const row = (v = {}) => `<div class="vrow" data-vid="${v.id || ''}" data-used="${v.used ? 1 : 0}">
@@ -485,9 +501,9 @@ function openPartForm(formEl, p, done) {
         ${isNew ? '' : `<button type="button" class="btn-plain btn-danger" data-act="archive">${t('Archive')}</button>`}
       </div>
     </form>`;
-  formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (!onCancel) formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const f = formEl.querySelector('form');
-  deskFocus(f.elements.category_id);
+  if (!onCancel) deskFocus(f.elements.category_id);
   const nextEl = f.querySelector('[data-next]');
 
   // Part ID: suggest the next free number in the category's range, warn if outside it
@@ -531,7 +547,7 @@ function openPartForm(formEl, p, done) {
       if (f.querySelectorAll('.vrow').length === 1) return toast(t('A part needs at least one line'));
       if (r.dataset.vid) removed.push(r.dataset.vid);
       r.remove();
-    } else if (act === 'cancel') formEl.innerHTML = '';
+    } else if (act === 'cancel') { formEl.innerHTML = ''; if (onCancel) onCancel(); }
     else if (act === 'archive') {
       try { await api(`parts/${p.id}/archive`, { method: 'POST', body: {} }); toast(t('Archived')); formEl.innerHTML = ''; await done(); } catch (e) { toast(e.message); }
     } else if (act === 'ph-del') {

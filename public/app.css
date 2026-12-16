@@ -1030,3 +1030,4 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .badge.used-tag { background: #8a5a2b; }
 .sub-chips { margin-top: -4px; padding-left: 10px; border-left: 3px solid var(--ink); }
 .sub-chips .chip { font-size: .92em; }
+.card .inplace > .panel { margin: 0; border: 0; box-shadow: none; transform: none; background: transparent; }
