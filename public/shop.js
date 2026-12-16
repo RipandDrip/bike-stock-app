@@ -1,4 +1,4 @@
-// Shop request page – shop staff sign in with their shop's PIN, look at parts and stock, and send a request to the warehouse.
+// Shop request page – shop staff sign in with their shop's username and password, look at parts and stock, and send a request to the warehouse.
 'use strict';
 
 const app = document.getElementById('app');
@@ -38,7 +38,7 @@ async function api(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && path !== 'login') { STATE.shop = null; showLogin(t('Please enter your shop PIN')); }
+    if (res.status === 401 && path !== 'login') { STATE.shop = null; showLogin(t('Please sign in')); }
     throw new ApiError(t(data.error || 'Something went wrong'), res.status);
   }
   return data;
@@ -64,37 +64,28 @@ const topOf = (id) => { const c = catById(id); return c ? (c.parent_id || c.id) 
 // ---------- sign in ----------
 function showWho() {
   who.innerHTML = STATE.shop === null ? `<b>${t('Shop requests')}</b>`
-    : `<b>${esc(STATE.shops[STATE.shop])}</b> <button type="button" class="btn-plain" id="out">${t('Change shop')}</button>`;
+    : `<b>${esc(STATE.shops[STATE.shop])}</b> <button type="button" class="btn-plain" id="out">${t('Sign out')}</button>`;
   const out = document.getElementById('out');
   if (out) out.onclick = async () => { try { await api('logout', { method: 'POST', body: {} }); } catch (e) { /* signed out anyway */ } STATE.shop = null; showLogin(); };
 }
 function showLogin(msg = '') {
   bar.hidden = true;
   showWho();
-  let pick = Number(load('shop-last'));
-  if (![0, 1].includes(pick)) pick = null;
   app.innerHTML = `<div class="auth-wrap"><form class="panel" novalidate><h1>${t('Shop requests')}</h1>
-    <p class="note">${t('Ask the warehouse for parts. Choose your shop and type its PIN.')}</p>
+    <p class="note">${t('Ask the warehouse for parts. Sign in with your shop\'s username and password. You stay signed in on this phone.')}</p>
     ${msg ? `<p class="neg">${esc(msg)}</p>` : ''}
-    <div class="toggles">${STATE.shops.map((n, i) => `<button type="button" class="tgl" data-shop="${i}" aria-pressed="${pick === i}">${esc(n)}</button>`).join('')}</div>
-    <label>${t('PIN')}<input name="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off"></label>
-    <div class="actions end"><button type="submit" class="ybox small">${t('Enter')}</button></div></form></div>`;
+    <label>${t('Username')}<input name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(load('shop-user') || '')}"></label>
+    <label>${t('Password')}<input name="password" type="password" autocomplete="current-password"></label>
+    <div class="actions end"><button type="submit" class="ybox small">${t('Sign in')}</button></div></form></div>`;
   const f = app.querySelector('form');
-  f.querySelector('.toggles').onclick = (ev) => {
-    const b = ev.target.closest('[data-shop]'); if (!b) return;
-    pick = Number(b.dataset.shop);
-    f.querySelectorAll('[data-shop]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-    f.elements.pin.focus();
-  };
   f.onsubmit = async (ev) => {
     ev.preventDefault();
-    if (pick === null) return toast(t('Choose your shop'));
     try {
-      const r = await api('login', { method: 'POST', body: { shop: pick, pin: f.elements.pin.value } });
-      save('shop-last', String(pick));
+      const r = await api('login', { method: 'POST', body: { username: f.elements.username.value, password: f.elements.password.value } });
+      save('shop-user', f.elements.username.value.trim().toLowerCase());
       STATE.shop = r.shop;
       start();
-    } catch (e) { toast(e.message); f.elements.pin.value = ''; }
+    } catch (e) { toast(e.message); f.elements.password.value = ''; }
   };
 }
 

@@ -15,7 +15,8 @@ A simple stock app for the bike business's central warehouse. One user (the owne
 - Money is stored in pence.
 
 ## Shop request page
-- `/shop` – shop staff pick their shop, type its PIN (set in Settings › Shops), see parts and stock, and send requests.
+- `/shop` – shop staff sign in with their shop login (made in Settings › Logins), see parts and stock, and send requests.
+- View-only logins (Settings › Logins) see everything in the main app but cannot change anything; the server refuses changes from them.
 - Requests appear under Send › Shop requests; sending one makes a normal "Sent to shop".
 - Phone notifications use free Web Push (no message content; the phone asks the app what is new). Keys are made automatically and kept in the `meta` table.
 

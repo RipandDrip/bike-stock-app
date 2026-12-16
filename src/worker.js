@@ -32,7 +32,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '5';
+const SCHEMA_VERSION = '6';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -42,7 +42,7 @@ async function ensureSchema(db) {
     db.prepare('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)'),
     db.prepare(`CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, password_hash TEXT,
       role TEXT NOT NULL DEFAULT 'owner', active INTEGER NOT NULL DEFAULT 1, failed_count INTEGER NOT NULL DEFAULT 0, locked_until TEXT,
-      last_login TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)`),
+      last_login TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, username TEXT, shop_ix INTEGER)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at TEXT NOT NULL, last_seen TEXT NOT NULL,
       expires_at TEXT NOT NULL, agent TEXT)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS change_log (id TEXT PRIMARY KEY, at TEXT NOT NULL, who TEXT, table_name TEXT, record_id TEXT,
@@ -92,6 +92,13 @@ async function ensureSchema(db) {
   ]);
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
+  // Version 6: more logins – shop staff (role 'shop', one shop each) and view-only (role 'viewer'), signing in with a username.
+  // Shop PINs are gone: shop sign-ins now belong to a shop login.
+  for (const [t, c] of [['users', 'username TEXT'], ['users', 'shop_ix INTEGER'], ['shop_sessions', 'user_id TEXT']]) {
+    try { await db.prepare(`ALTER TABLE ${t} ADD COLUMN ${c}`).run(); } catch (e) { /* already there */ }
+  }
+  try { await db.prepare('DELETE FROM shop_sessions WHERE user_id IS NULL').run(); } catch (e) { /* table not there yet */ }
+  try { await db.prepare("DELETE FROM meta WHERE key IN ('shop_pins', 'shop_lock')").run(); } catch (e) { /* fine */ }
   // Version 5: count differences are checked one by one (check_status: null = no check needed, pending, applied, matched, kept)
   for (const c of ['check_status TEXT', 'decided_at TEXT', 'decided_by TEXT']) {
     try { await db.prepare(`ALTER TABLE count_lines ADD COLUMN ${c}`).run(); } catch (e) { /* already there */ }
@@ -104,7 +111,7 @@ async function ensureSchema(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS request_lines (id TEXT PRIMARY KEY, request_id TEXT NOT NULL, variant_id TEXT NOT NULL, qty INTEGER NOT NULL)`),
     db.prepare('CREATE INDEX IF NOT EXISTS request_lines_req ON request_lines (request_id)'),
     db.prepare(`CREATE TABLE IF NOT EXISTS shop_sessions (id TEXT PRIMARY KEY, shop_ix INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
-      agent TEXT)`),
+      agent TEXT, user_id TEXT)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS push_subs (id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, user_id TEXT, agent TEXT, created_at TEXT NOT NULL)`),
     db.prepare('CREATE INDEX IF NOT EXISTS moves_batch ON moves (batch_id)'),
     db.prepare('CREATE INDEX IF NOT EXISTS moves_ref ON moves (ref_id)'),
@@ -221,7 +228,35 @@ function checkNewPassword(p) {
   if (p.length > 200) throw new HttpError(400, 'Password is too long');
   return p;
 }
-const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, last_login: u.last_login });
+const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, username: u.username || null, role: u.role, shop_ix: u.shop_ix ?? null, last_login: u.last_login });
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{2,29}$/;
+function cleanUsername(v) {
+  const u = String(v || '').trim().toLowerCase();
+  if (!USERNAME_RE.test(u)) throw new HttpError(400, 'Username: 3 to 30 letters or numbers (dots, dashes and _ are fine), no spaces');
+  return u;
+}
+const LOCK_TRIES = 5;
+const LOCK_MINUTES = 15;
+// Checks a password for a login, with the 5-tries lock. Throws if wrong.
+async function verifyLogin(db, u, password, label) {
+  const now = new Date().toISOString();
+  const fail = 'Username or password is wrong';
+  if (!u || !u.active || !u.password_hash) {
+    await logStmt(db, String(label || '').slice(0, 100) || '(blank)', 'users', u ? u.id : 'unknown', 'failed sign-in', null).run();
+    throw new HttpError(401, fail);
+  }
+  if (u.locked_until && u.locked_until > now) throw new HttpError(429, 'Too many wrong tries. Try again in 15 minutes');
+  if (!(await checkPassword(String(password || ''), u.password_hash))) {
+    const n = (u.failed_count || 0) + 1;
+    await db.batch([
+      db.prepare('UPDATE users SET failed_count = ?, locked_until = ? WHERE id = ?')
+        .bind(n >= LOCK_TRIES ? 0 : n, n >= LOCK_TRIES ? new Date(Date.now() + LOCK_MINUTES * 6e4).toISOString() : null, u.id),
+      logStmt(db, u.name, 'users', u.id, n >= LOCK_TRIES ? 'locked (wrong passwords)' : 'failed sign-in (wrong password)', null),
+    ]);
+    throw new HttpError(401, fail);
+  }
+}
+const findLogin = (db, name) => db.prepare('SELECT * FROM users WHERE deleted = 0 AND (email = ?1 OR username = ?1) ORDER BY created_at LIMIT 1').bind(String(name || '').trim().toLowerCase()).first();
 function cookieOf(request) {
   const m = (request.headers.get('cookie') || '').match(new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0-9_-]+)`));
   return m ? m[1] : null;
@@ -282,23 +317,9 @@ async function handleAuth(request, db, parts, user) {
   }
 
   if (action === 'login') {
-    const email = String(body.email || '').trim().toLowerCase();
-    const u = await db.prepare('SELECT * FROM users WHERE email = ? AND deleted = 0').bind(email).first();
-    const fail = 'Email or password is wrong';
-    if (!u || !u.active || !u.password_hash) {
-      await logStmt(db, email.slice(0, 100) || '(no email)', 'users', u ? u.id : 'unknown', 'failed sign-in', null).run();
-      throw new HttpError(401, fail);
-    }
-    if (u.locked_until && u.locked_until > now) throw new HttpError(429, 'Too many wrong tries. Try again in 15 minutes');
-    if (!(await checkPassword(String(body.password || ''), u.password_hash))) {
-      const n = (u.failed_count || 0) + 1;
-      await db.batch([
-        db.prepare('UPDATE users SET failed_count = ?, locked_until = ? WHERE id = ?')
-          .bind(n >= 5 ? 0 : n, n >= 5 ? new Date(Date.now() + 15 * 6e4).toISOString() : null, u.id),
-        logStmt(db, u.name, 'users', u.id, n >= 5 ? 'locked (wrong passwords)' : 'failed sign-in (wrong password)', null),
-      ]);
-      throw new HttpError(401, fail);
-    }
+    const u = await findLogin(db, body.email);
+    await verifyLogin(db, u, body.password, body.email);
+    if (u.role === 'shop') throw new HttpError(403, 'This is a shop login. Use the shop page: add /shop to the end of the app address.');
     return withCookie({ ok: true, user: publicUser(u) }, await startSession(db, u, request), SESSION_DAYS * 86400);
   }
 
@@ -318,6 +339,71 @@ async function handleAuth(request, db, parts, user) {
       db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').bind(await hashPassword(checkNewPassword(body.password)), now, user.id),
       db.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(user.id, sid), // other devices must sign in again
       logStmt(db, user.name, 'users', user.id, 'changed password', null),
+    ]);
+    return json({ ok: true });
+  }
+  throw new HttpError(404, 'Not found');
+}
+
+// ---------------------------------------------------------------------
+// Other logins (main login only)
+// GET  /api/users                     all logins
+// POST /api/users                     { name, username, role: 'shop'|'viewer', shop_ix, password }
+// PUT  /api/users/<id>                { name, username, shop_ix, active }  (switching off signs it out everywhere)
+// POST /api/users/<id>/password       { password }  (signs it out everywhere)
+// ---------------------------------------------------------------------
+const ROLES = ['shop', 'viewer'];
+async function usernameFree(db, name, exceptId) {
+  const hit = await db.prepare('SELECT id FROM users WHERE deleted = 0 AND id != ? AND (username = ?2 OR email = ?2)').bind(exceptId || '', name).first();
+  if (hit) throw new HttpError(400, 'That username is already used');
+}
+const signOutStmts = (db, id) => [db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id), db.prepare('DELETE FROM shop_sessions WHERE user_id = ?').bind(id)];
+async function handleUsers(request, db, parts, user) {
+  const now = new Date().toISOString();
+  const who = user.name;
+  if (parts.length === 1 && request.method === 'GET') {
+    const { results } = await db.prepare('SELECT * FROM users WHERE deleted = 0 ORDER BY CASE role WHEN \'owner\' THEN 0 ELSE 1 END, created_at').all();
+    return json(results.map((u) => ({ ...publicUser(u), active: u.active, me: u.id === user.id })));
+  }
+  const body = await request.json().catch(() => ({}));
+  const shopIx = (role, v) => {
+    if (role !== 'shop') return null;
+    const n = Number(v);
+    if (![0, 1].includes(n)) throw new HttpError(400, 'Choose the shop');
+    return n;
+  };
+  if (parts.length === 1 && request.method === 'POST') {
+    const role = String(body.role || '');
+    if (!ROLES.includes(role)) throw new HttpError(400, 'Choose what this login can do');
+    const u = { id: crypto.randomUUID(), name: text(body.name, 'Name', 60, true), username: cleanUsername(body.username), role, shop_ix: shopIx(role, body.shop_ix) };
+    await usernameFree(db, u.username);
+    await db.batch([
+      db.prepare('INSERT INTO users (id, name, email, username, password_hash, role, shop_ix, active, created_at, updated_at) VALUES (?, ?, \'\', ?, ?, ?, ?, 1, ?, ?)')
+        .bind(u.id, u.name, u.username, await hashPassword(checkNewPassword(body.password)), u.role, u.shop_ix, now, now),
+      logStmt(db, who, 'users', u.id, 'add login', { name: u.name, username: u.username, role: u.role, shop: u.shop_ix }),
+    ]);
+    return json({ ok: true, id: u.id }, 201);
+  }
+  const id = uuid(parts[1], 'Login');
+  const old = await db.prepare('SELECT * FROM users WHERE id = ? AND deleted = 0').bind(id).first();
+  if (!old) throw new HttpError(404, 'Login not found');
+  if (old.role === 'owner') throw new HttpError(403, 'Change your own login under My account');
+  if (parts.length === 2 && request.method === 'PUT') {
+    const u = { name: text(body.name ?? old.name, 'Name', 60, true), username: cleanUsername(body.username ?? old.username), shop_ix: old.role === 'shop' ? shopIx('shop', body.shop_ix ?? old.shop_ix) : null,
+      active: body.active === undefined ? old.active : body.active ? 1 : 0 };
+    await usernameFree(db, u.username, id);
+    await db.batch([
+      db.prepare('UPDATE users SET name = ?, username = ?, shop_ix = ?, active = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?').bind(u.name, u.username, u.shop_ix, u.active, now, id),
+      ...(u.active ? [] : signOutStmts(db, id)),
+      logStmt(db, who, 'users', id, u.active ? 'edit login' : 'switch off login', changes(old, u)),
+    ]);
+    return json({ ok: true });
+  }
+  if (parts.length === 3 && parts[2] === 'password' && request.method === 'POST') {
+    await db.batch([
+      db.prepare('UPDATE users SET password_hash = ?, failed_count = 0, locked_until = NULL, updated_at = ? WHERE id = ?').bind(await hashPassword(checkNewPassword(body.password)), now, id),
+      ...signOutStmts(db, id),
+      logStmt(db, who, 'users', id, 'reset password', { name: old.name }),
     ]);
     return json({ ok: true });
   }
@@ -1258,9 +1344,6 @@ async function buildBackup(db, withPhotos) {
 // ---------------------------------------------------------------------
 const SHOP_COOKIE = 'shop_session';
 const SHOP_SESSION_DAYS = 90;
-const PIN_RE = /^\d{4,8}$/;
-const SHOP_LOCK_TRIES = 5;
-const SHOP_LOCK_MINUTES = 60;
 const MAX_REQUEST_QTY = 1000;
 const REQUESTS_PER_HOUR = 20;
 async function getMetaJson(db, key, fallback) {
@@ -1276,9 +1359,11 @@ const shopCookie = (token, maxAge) => `${SHOP_COOKIE}=${token}; Path=/; HttpOnly
 async function currentShop(db, request) {
   const token = shopCookieOf(request);
   if (!token) return null;
-  const row = await db.prepare('SELECT shop_ix, expires_at FROM shop_sessions WHERE id = ?').bind(await sha256hex(token)).first();
-  if (!row || row.expires_at < new Date().toISOString()) return null;
-  return row.shop_ix;
+  // the shop comes from the login, so moving a login to the other shop takes effect at once
+  const row = await db.prepare(`SELECT u.shop_ix, u.name, s.expires_at FROM shop_sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.id = ? AND u.active = 1 AND u.deleted = 0 AND u.role = 'shop'`).bind(await sha256hex(token)).first();
+  if (!row || row.expires_at < new Date().toISOString() || ![0, 1].includes(row.shop_ix)) return null;
+  return row;
 }
 async function shopParts(db) {
   const [c, p, v, s, ph] = await db.batch([
@@ -1320,41 +1405,24 @@ async function handleShop(request, db, parts, url, env, ctx) {
   const now = new Date().toISOString();
   const action = parts[1];
   const settings = await getSettings(db);
-  const pins = await getMetaJson(db, 'shop_pins', [null, null]);
 
   if (action === 'state' && request.method === 'GET') {
-    const shop = await currentShop(db, request);
-    return json({ shops: settings.shops, pins_set: pins.map(Boolean), shop });
+    const me = await currentShop(db, request);
+    return json({ shops: settings.shops, shop: me ? me.shop_ix : null, name: me ? me.name : null });
   }
   if (action === 'login' && request.method === 'POST') {
     const body = await request.json().catch(() => ({}));
-    const ix = Number(body.shop);
-    if (![0, 1].includes(ix)) throw new HttpError(400, 'Choose your shop');
-    if (!pins[ix]) throw new HttpError(403, 'This shop has no PIN yet. Ask the warehouse.');
-    const locks = await getMetaJson(db, 'shop_lock', {});
-    const lock = locks[ix] || { fails: 0, until: null };
-    if (lock.until && lock.until > now) throw new HttpError(429, 'Too many wrong PINs. Try again in an hour.');
-    const pin = String(body.pin || '').trim();
-    if (!PIN_RE.test(pin) || !(await checkPassword(pin, pins[ix]))) {
-      lock.fails = (lock.until && lock.until <= now ? 0 : lock.fails) + 1;
-      lock.until = null;
-      const stmts = [];
-      if (lock.fails >= SHOP_LOCK_TRIES) {
-        lock.until = new Date(Date.now() + SHOP_LOCK_MINUTES * 6e4).toISOString();
-        lock.fails = 0;
-        stmts.push(logStmt(db, settings.shops[ix], 'shop', String(ix), 'shop PIN locked (5 wrong tries)', null));
-      }
-      locks[ix] = lock;
-      await db.batch([setMetaStmt(db, 'shop_lock', locks), ...stmts]);
-      throw new HttpError(401, 'Wrong PIN');
-    }
+    const u = await findLogin(db, body.username);
+    await verifyLogin(db, u && u.role === 'shop' ? u : null, body.password, body.username);
+    const ix = u.shop_ix;
+    if (![0, 1].includes(ix)) throw new HttpError(403, 'This login has no shop. Ask the warehouse.');
     const token = b64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    locks[ix] = { fails: 0, until: null };
     await db.batch([
-      db.prepare('INSERT INTO shop_sessions (id, shop_ix, created_at, expires_at, agent) VALUES (?, ?, ?, ?, ?)')
-        .bind(await sha256hex(token), ix, now, new Date(Date.now() + SHOP_SESSION_DAYS * 864e5).toISOString(), (request.headers.get('user-agent') || '').slice(0, 200)),
+      db.prepare('INSERT INTO shop_sessions (id, shop_ix, user_id, created_at, expires_at, agent) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(await sha256hex(token), ix, u.id, now, new Date(Date.now() + SHOP_SESSION_DAYS * 864e5).toISOString(), (request.headers.get('user-agent') || '').slice(0, 200)),
       db.prepare('DELETE FROM shop_sessions WHERE expires_at < ?').bind(now),
-      setMetaStmt(db, 'shop_lock', locks),
+      db.prepare('UPDATE users SET last_login = ?, failed_count = 0, locked_until = NULL WHERE id = ?').bind(now, u.id),
+      logStmt(db, u.name, 'users', u.id, 'shop sign in', null),
     ]);
     return json({ ok: true, shop: ix }, 200, { 'set-cookie': shopCookie(token, SHOP_SESSION_DAYS * 86400) });
   }
@@ -1364,8 +1432,9 @@ async function handleShop(request, db, parts, url, env, ctx) {
     return json({ ok: true }, 200, { 'set-cookie': shopCookie('', 0) });
   }
 
-  const shop = await currentShop(db, request);
-  if (shop === null) throw new HttpError(401, 'Please enter your shop PIN');
+  const me = await currentShop(db, request);
+  if (!me) throw new HttpError(401, 'Please sign in');
+  const shop = me.shop_ix;
 
   if (action === 'parts' && request.method === 'GET') return json(await shopParts(db));
   if (action === 'photos' && request.method === 'GET') {
@@ -1417,7 +1486,6 @@ async function handleShop(request, db, parts, url, env, ctx) {
 // GET  /api/requests/summary           { new, latest } – for the menu badge and phone notification
 // POST /api/requests/<id>/send         { sent_on, note, lines: [{ variant_id, qty }], confirm } – becomes a normal "Sent to shop"
 // POST /api/requests/<id>/decline      { reply }
-// PUT  /api/requests/pins              { shop: 0|1, pin } – set / change a shop's PIN (signs that shop out everywhere)
 // ---------------------------------------------------------------------
 async function requestSummary(db) {
   const [n, last] = await db.batch([
@@ -1438,24 +1506,7 @@ async function handleRequests(request, db, parts, who) {
     return json(results.map((r) => ({ ...r, lines: asked[r.id] || [], sent: r.shipment_id ? sent[r.shipment_id] || [] : null, ship_no: shipNos[r.shipment_id] || null })));
   }
   if (parts[1] === 'summary' && request.method === 'GET') return json(await requestSummary(db));
-  if (parts[1] === 'pins' && request.method === 'PUT') {
-    const body = await request.json();
-    const ix = Number(body.shop);
-    if (![0, 1].includes(ix)) throw new HttpError(400, 'Choose the shop');
-    const pin = String(body.pin || '').trim();
-    if (!PIN_RE.test(pin)) throw new HttpError(400, 'The PIN must be 4 to 8 numbers');
-    const pins = await getMetaJson(db, 'shop_pins', [null, null]);
-    pins[ix] = await hashPassword(pin);
-    const locks = await getMetaJson(db, 'shop_lock', {});
-    locks[ix] = { fails: 0, until: null };
-    await db.batch([
-      setMetaStmt(db, 'shop_pins', pins),
-      setMetaStmt(db, 'shop_lock', locks),
-      db.prepare('DELETE FROM shop_sessions WHERE shop_ix = ?').bind(ix),
-      logStmt(db, who, 'settings', 'shop_pins', 'shop PIN changed', { shop: (await getSettings(db)).shops[ix] }),
-    ]);
-    return json({ ok: true, pins_set: pins.map(Boolean) });
-  }
+
   const id = uuid(parts[1], 'Request');
   const req = await db.prepare('SELECT * FROM requests WHERE id = ?').bind(id).first();
   if (!req) throw new HttpError(404, 'Not found');
@@ -1567,8 +1618,14 @@ async function handleApi(request, env, ctx) {
   if (parts[0] === 'auth') return handleAuth(request, db, parts, user);
   if (!user) throw new HttpError(401, 'Please sign in');
   const who = user.name;
+  // Only the main login changes anything. A view-only login (and a shop login, which can't sign in here) can only look.
+  if (user.role !== 'owner') {
+    if (user.role !== 'viewer') throw new HttpError(403, 'Use the shop page');
+    if (request.method !== 'GET' || ['users', 'backup'].includes(parts[0])) throw new HttpError(403, 'View only: changes are made with the main login');
+  }
 
   switch (parts[0]) {
+    case 'users': return handleUsers(request, db, parts, user);
     case 'settings': return handleSettings(request, db, who);
     case 'categories': return handleCategories(request, db, parts, who);
     case 'parts':

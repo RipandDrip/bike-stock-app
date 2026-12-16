@@ -68,6 +68,7 @@ function toast(msg) {
 
 // ---------- shared data (loaded once, refreshed after changes) ----------
 let ME = null;
+const isViewer = () => !!ME && ME.role === 'viewer'; // view-only login: sees everything, changes nothing
 let CATS = [];   // all categories, archived too
 let PARTS = [];  // all parts, archived too, with variants and stock
 let SETTINGS = { shops: ['Shop 1', 'Shop 2'] };
@@ -101,7 +102,7 @@ function catOptions(selected) {
 // ---------- pages ----------
 function pageMenu() {
   app.innerHTML = `
-    <h1>${t('Menu')}</h1>
+    <h1>${t('Menu')}</h1>${isViewer() ? `<p class="info">👁 ${t('View only: you can look at everything, but not change anything.')}</p>` : ''}
     <nav class="menu-grid">
       <a class="ybox" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small></a>
       <a class="ybox" href="#/orders"><b>${t('Orders')}</b><small>${t('Ordered → received')}</small></a>
@@ -1377,6 +1378,10 @@ async function pageSend(tab) {
   app.innerHTML = `<h1>${t('Send to shop')}</h1>${tabsHtml('send', [['send', t('Send to shop')], ['requests', t('Shop requests') + (nNew ? ` <span class="nbadge">${nNew}</span>` : '')]], cur)}<div id="send-body"></div>`;
   const el = document.getElementById('send-body');
   if (cur === 'requests') return pageRequests(el);
+  if (isViewer()) {
+    el.innerHTML = `<h2 class="hist-h">${t('Recently sent')}</h2><ul class="list" id="list"></ul>`;
+    return sentList(document.getElementById('list'));
+  }
   el.innerHTML = `<div id="form"><p class="note">${t('Loading…')}</p></div>
     <h2 class="hist-h" style="margin-top:26px">${t('Recently sent')}</h2><ul class="list" id="list"></ul>`;
   const formEl = document.getElementById('form'), listEl = document.getElementById('list');
@@ -1429,6 +1434,9 @@ async function pageSend(tab) {
     }
   }
   f.onsubmit = (ev) => { ev.preventDefault(); send(false); };
+  sentList(listEl);
+}
+async function sentList(listEl) {
   try {
     const recent = await api('shipments');
     listEl.innerHTML = recent.length ? recent.map((s) => {
@@ -1454,6 +1462,7 @@ async function pageRequests(el) {
     <h2 class="hist-h" style="margin-top:26px">${t('Earlier requests')}</h2>
     <ul class="list" id="req-done">${done.length ? done.map(doneCard).join('') : `<li class="empty">${t('None yet.')}</li>`}</ul>`;
   const newEl = el.querySelector('#req-new');
+  if (isViewer()) { newEl.innerHTML += fresh.map(doneCard).join(''); newEl.onclick = el.querySelector('#req-done').onclick = (ev) => { const h = ev.target.closest('.head'); if (!h) return; const d = h.nextElementSibling; d.hidden = !d.hidden; }; return; }
   for (const r of fresh) {
     const li = document.createElement('li');
     li.className = 'card open';
@@ -1466,7 +1475,7 @@ function reqTitle(r) {
   return `${reqNo(r.req_no)} · ${esc(r.shop)} · ${esc(niceDateTime(r.created_at))}${r.staff_name ? ' · ' + esc(r.staff_name) : ''}`;
 }
 function doneCard(r) {
-  const status = r.status === 'sent' ? `<span class="ok-t">${t('Sent as {n}', { n: r.ship_no ? sendNo(r.ship_no) : '' })}</span>` : `<span class="neg">${t('Declined')}</span>`;
+  const status = r.status === 'sent' ? `<span class="ok-t">${t('Sent as {n}', { n: r.ship_no ? sendNo(r.ship_no) : '' })}</span>` : r.status === 'new' ? `<b>${t('New')}</b>` : `<span class="neg">${t('Declined')}</span>`;
   const sent = Object.fromEntries((r.sent || []).map((l) => [l.variant_id, l.qty]));
   const ids = [...new Set([...r.lines.map((l) => l.variant_id), ...(r.sent || []).map((l) => l.variant_id)])];
   const byId = Object.fromEntries([...(r.sent || []), ...r.lines].map((l) => [l.variant_id, l]));
@@ -1566,6 +1575,7 @@ async function pageCounts(id) {
   app.innerHTML = `<h1>${t('Stock counts')}</h1><div id="form"></div><ul class="list" id="list"><li class="empty">${t('Loading…')}</li></ul>`;
   const formEl = document.getElementById('form'), listEl = document.getElementById('list');
   try { await loadCats(); } catch (e) { formEl.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  if (isViewer()) return countList(listEl);
   const picked = new Set();
   formEl.innerHTML = `<form class="panel" novalidate><h2>${t('Start a count')}</h2>
     <p class="note">${t('Count the whole warehouse, or tap one or more categories. A main category includes its sub-categories.')}</p>
@@ -1605,6 +1615,9 @@ async function pageCounts(id) {
       location.hash = '#/counts/' + r.id;
     } catch (e) { toast(e.message); }
   };
+  countList(listEl);
+}
+async function countList(listEl) {
   try {
     const list = await api('counts');
     const ST = { open: [t('In progress'), 'amber'], checking: [t('Checking'), 'amber'], done: [t('Confirmed'), 'ok'], cancelled: [t('Cancelled'), 'grey'] };
@@ -1706,7 +1719,7 @@ async function countScreen(id) {
   app.innerHTML = `<p class="note">${t('Loading…')}</p>`;
   let c;
   try { [c] = await Promise.all([api('counts/' + id), CATS.length ? null : loadCats()]); } catch (e) { app.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
-  const open = c.status === 'open', checking = c.status === 'checking';
+  const open = c.status === 'open' && !isViewer(), checking = c.status === 'checking';
   let showExp = true, q = '', onlyLeft = false;
   app.innerHTML = `<div class="page-head"><h1>${countNo(c.count_no)}</h1><a class="btn-plain" href="#/counts">← ${t('All counts')}</a></div>
     <p class="note">${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${t('started {d}', { d: niceDateTime(c.started_at) })}${c.note ? ' · ' + esc(c.note) : ''}</p>
@@ -2195,13 +2208,15 @@ function tabsHtml(base, items, current) {
     `<button class="tab" role="tab" aria-selected="${key === current}" onclick="location.hash='#/${base}/${key}'">${label}</button>`).join('')}</div>`;
 }
 async function pageSettings(tab) {
-  const tabs = [['shops', t('Shops')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
-  const cur = tabs.some(([k]) => k === tab) ? tab : 'shops';
+  const tabs = isViewer() ? [['account', t('My account')], ['log', t('Change log')]]
+    : [['shops', t('Shops')], ['logins', t('Logins')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
+  const cur = tabs.some(([k]) => k === tab) ? tab : tabs[0][0];
   app.innerHTML = `<h1>${t('Settings')}</h1>${tabsHtml('settings', tabs, cur)}<div id="set-body"></div>`;
   const el = document.getElementById('set-body');
   if (cur === 'account') return accountSettings(el);
   if (cur === 'backups') return backupSettings(el);
   if (cur === 'log') return changeLog(el);
+  if (cur === 'logins') return loginSettings(el);
   return shopSettings(el);
 }
 
@@ -2223,34 +2238,83 @@ async function shopSettings(el) {
   pushSettings(el);
 }
 
-// Shop request page: link + a PIN per shop
-async function shopPageSettings(el) {
+// Shop request page: the link (the shops sign in with their own login, see Settings › Logins)
+function shopPageSettings(el) {
   const box = document.createElement('div');
   box.className = 'panel';
   el.appendChild(box);
   const link = new URL('shop', location.href.split('#')[0]).href;
-  let st;
-  try { st = await fetch('api/shop/state').then((r) => r.json()); } catch (e) { st = { pins_set: [false, false] }; }
   box.innerHTML = `<h2>${t('Shop request page')}</h2>
-    <p class="note">${t('Send this link to the shops. Staff pick their shop, type its PIN, and can then see parts and stock and send you requests.')}</p>
+    <p class="note">${t('Send this link to the shops. Staff sign in with their shop login (made under Logins), then see parts and stock and send you requests.')}</p>
     <div class="linkrow"><input type="text" readonly value="${esc(link)}" data-link><button type="button" class="btn-plain" data-act="copy">${t('Copy link')}</button></div>
-    ${SETTINGS.shops.map((n, i) => `<form class="pinrow" data-shop="${i}" novalidate>
-      <label>${t('PIN for {s}', { s: esc(n) })} <small class="note">${st.pins_set?.[i] ? t('(set)') : t('(not set yet)')}</small>
-        <input name="pin" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="${esc(t('4 to 8 numbers'))}"></label>
-      <button type="submit" class="ybox small">${st.pins_set?.[i] ? t('Change PIN') : t('Set PIN')}</button></form>`).join('')}
-    <p class="note">${t('Changing a PIN signs that shop out on every phone. 5 wrong PINs lock that shop out for an hour.')}</p>`;
+    <p><a href="#/settings/logins">${t('Go to Logins')}</a></p>`;
   box.querySelector('[data-act=copy]').onclick = async () => {
     try { await navigator.clipboard.writeText(link); toast(t('Link copied')); } catch (e) { box.querySelector('[data-link]').select(); }
   };
-  box.querySelectorAll('form.pinrow').forEach((f) => {
-    f.onsubmit = async (ev) => {
-      ev.preventDefault();
-      try {
-        await api('requests/pins', { method: 'PUT', body: { shop: Number(f.dataset.shop), pin: f.elements.pin.value } });
-        toast(t('PIN saved'));
-        box.remove(); shopPageSettings(el);
-        const pushBox = el.querySelector('[data-push]'); if (pushBox) el.appendChild(pushBox);
-      } catch (e) { toast(e.message); }
+}
+
+// Other logins: one per shop (shop page only) and view-only logins for the main app
+async function loginSettings(el) {
+  el.innerHTML = `<p class="note">${t('Loading…')}</p>`;
+  let users;
+  try { [users] = await Promise.all([api('users'), api('settings').then((s) => { SETTINGS = s; })]); } catch (e) { el.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  const roleText = (u) => (u.role === 'owner' ? t('Main login (can change everything)') : u.role === 'shop' ? t('Shop page: {s}', { s: SETTINGS.shops[u.shop_ix] || '?' }) : t('View only (main app)'));
+  const others = users.filter((u) => u.role !== 'owner');
+  const roleOpts = (u) => `${SETTINGS.shops.map((n, i) => `<option value="shop:${i}" ${u && u.role === 'shop' && u.shop_ix === i ? 'selected' : ''}>${esc(t('Shop page: {s}', { s: n }))}</option>`).join('')}
+    <option value="viewer" ${u && u.role === 'viewer' ? 'selected' : ''}>${t('View only (main app)')}</option>`;
+  el.innerHTML = `<div class="panel"><h2>${t('Logins')}</h2>
+      <p class="note">${t('Only your main login can change stock and settings. A shop login works only on the shop page: it sees all stock and sends requests. A view-only login sees everything in the app, including reports, but cannot change anything.')}</p>
+      <ul class="list">${others.length ? others.map((u) => `<li class="card" data-u="${u.id}"><div class="head"><div>
+          <div class="title">${esc(u.name)} · <code>${esc(u.username || '')}</code>${u.active ? '' : ` <span class="tag grey">${t('Switched off')}</span>`}</div>
+          <div class="sub">${esc(roleText(u))} · ${u.last_login ? t('last signed in {d}', { d: niceDateTime(u.last_login) }) : t('never signed in')}</div></div></div>
+          <div class="actions"><button type="button" class="btn-plain" data-act="pw">${t('New password')}</button>
+            <button type="button" class="btn-plain" data-act="edit">${t('Edit')}</button>
+            <button type="button" class="btn-plain${u.active ? ' btn-danger' : ''}" data-act="onoff">${u.active ? t('Switch off') : t('Switch on')}</button></div>
+          <div data-form></div></li>`).join('') : `<li class="empty">${t('No other logins yet.')}</li>`}</ul></div>
+    <form class="panel" novalidate id="new-login"><h2>+ ${t('New login')}</h2>
+      <div class="row2"><label>${t('Name')}<input name="name" type="text" maxlength="60" placeholder="${esc(t('e.g. Shop 1 staff'))}"></label>
+        <label>${t('Username')}<input name="username" type="text" maxlength="30" autocapitalize="none" spellcheck="false" autocomplete="off"></label></div>
+      <label>${t('Can do')}<select name="role">${roleOpts(null)}</select></label>
+      <label>${t('Password (at least 10 characters)')}<input name="password" type="text" autocomplete="off" spellcheck="false"></label>
+      <p class="note">${t('Write the username and password down for them: you cannot see the password again, only set a new one.')}</p>
+      <div class="actions end"><button type="submit" class="ybox small">${t('Add login')}</button></div></form>`;
+  const parseRole = (v) => (v === 'viewer' ? { role: 'viewer' } : { role: 'shop', shop_ix: Number(v.split(':')[1]) });
+  const nf = el.querySelector('#new-login');
+  nf.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      await api('users', { method: 'POST', body: { name: nf.elements.name.value, username: nf.elements.username.value, password: nf.elements.password.value, ...parseRole(nf.elements.role.value) } });
+      toast(t('Login added'));
+      loginSettings(el);
+    } catch (e) { toast(e.message); }
+  };
+  el.querySelectorAll('[data-u]').forEach((li) => {
+    const u = others.find((x) => x.id === li.dataset.u);
+    const box = li.querySelector('[data-form]');
+    li.querySelector('.actions').onclick = async (ev) => {
+      const act = ev.target.closest('[data-act]')?.dataset.act;
+      if (act === 'onoff') {
+        try { await api('users/' + u.id, { method: 'PUT', body: { active: !u.active } }); toast(u.active ? t('Switched off: signed out everywhere') : t('Switched on')); loginSettings(el); } catch (e) { toast(e.message); }
+      } else if (act === 'pw') {
+        box.innerHTML = `<form class="pinrow" novalidate><label>${t('New password (at least 10 characters)')}<input name="password" type="text" autocomplete="off" spellcheck="false"></label>
+          <button type="submit" class="ybox small">${t('Save')}</button></form>`;
+        const f = box.querySelector('form');
+        f.elements.password.focus();
+        f.onsubmit = async (e2) => {
+          e2.preventDefault();
+          try { await api(`users/${u.id}/password`, { method: 'POST', body: { password: f.elements.password.value } }); toast(t('Password changed: signed out everywhere')); box.innerHTML = ''; } catch (e) { toast(e.message); }
+        };
+      } else if (act === 'edit') {
+        box.innerHTML = `<form novalidate><div class="row2"><label>${t('Name')}<input name="name" type="text" maxlength="60" value="${esc(u.name)}"></label>
+          <label>${t('Username')}<input name="username" type="text" maxlength="30" autocapitalize="none" spellcheck="false" value="${esc(u.username || '')}"></label></div>
+          ${u.role === 'shop' ? `<label>${t('Shop')}<select name="shop">${SETTINGS.shops.map((n, i) => `<option value="${i}" ${u.shop_ix === i ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
+          <div class="actions end"><button type="submit" class="ybox small">${t('Save')}</button></div></form>`;
+        const f = box.querySelector('form');
+        f.onsubmit = async (e2) => {
+          e2.preventDefault();
+          try { await api('users/' + u.id, { method: 'PUT', body: { name: f.elements.name.value, username: f.elements.username.value, ...(f.elements.shop ? { shop_ix: Number(f.elements.shop.value) } : {}) } }); toast(t('Saved')); loginSettings(el); } catch (e) { toast(e.message); }
+        };
+      }
     };
   });
 }
@@ -2343,7 +2407,7 @@ function showLogin(msg = '') {
   const f = authScreen(`<form class="panel auth" novalidate>
       <h2>${t('Sign in')}</h2>
       ${msg ? `<p class="check bad">${esc(msg)}</p>` : ''}
-      <label>${t('Email')}<input name="email" type="email" autocomplete="username" required></label>
+      <label>${t('Email or username')}<input name="email" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
       <label>${t('Password')}<input name="password" type="password" autocomplete="current-password" required></label>
       <div class="actions end"><button type="submit" class="ybox small">${t('Sign in')}</button></div>
     </form>`);
@@ -2384,7 +2448,8 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 
 function accountSettings(el) {
   el.innerHTML = `<div class="panel"><h2>${t('My account')}</h2>
-      <dl class="det"><dt>${t('Name')}</dt><dd>${esc(ME.name)}</dd><dt>${t('Email')}</dt><dd>${esc(ME.email)}</dd></dl>
+      <dl class="det"><dt>${t('Name')}</dt><dd>${esc(ME.name)}</dd>${ME.email ? `<dt>${t('Email')}</dt><dd>${esc(ME.email)}</dd>` : ''}${ME.username ? `<dt>${t('Username')}</dt><dd>${esc(ME.username)}</dd>` : ''}
+        ${isViewer() ? `<dt>${t('Access')}</dt><dd>${t('View only')}</dd>` : ''}</dl>
       <div class="actions end">
         ${installPrompt ? `<button type="button" class="btn-plain" data-act="install">📲 ${t('Install app on this device')}</button>` : ''}
         <button type="button" class="btn-plain" data-act="out-all">${t('Sign out on all devices')}</button>
@@ -2424,6 +2489,7 @@ async function boot() {
   if (!st.user) return showLogin();
   ME = st.user;
   document.body.classList.remove('signed-out');
+  document.body.classList.toggle('viewer', isViewer());
   route();
 }
 
