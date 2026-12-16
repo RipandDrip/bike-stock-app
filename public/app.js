@@ -1196,13 +1196,20 @@ function requestCard(li, r, done) {
 }
 
 // Number of new shop requests: badge on "Send" in the menu, on the menu tile and on the app icon
-const BADGE = { n: 0, timer: null };
+const BADGE = { n: 0, c: 0, timer: null };
 async function refreshBadge() {
   if (!ME) return;
-  try { BADGE.n = (await api('requests/summary')).new || 0; } catch (e) { return; }
+  let sm;
+  try { sm = await api('requests/summary'); } catch (e) { return; }
+  BADGE.n = sm.new || 0; BADGE.c = sm.to_check || 0;
   const a = nav.querySelector('a[data-page="send"]');
   a.textContent = t(a.dataset.label);
   if (BADGE.n) a.insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.n}</span>`);
+  const ca = nav.querySelector('a[data-page="counts"]');
+  ca.textContent = t(ca.dataset.label);
+  if (BADGE.c) ca.insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.c}</span>`);
+  const ctile = document.querySelector('.menu-grid a[href="#/counts"] b');
+  if (ctile) ctile.innerHTML = esc(t('Stock counts')) + (BADGE.c ? ` <span class="nbadge">${BADGE.c}</span>` : '');
   const tile = document.querySelector('.menu-grid a[href="#/send"] b');
   if (tile) tile.innerHTML = esc(t('Send to shop')) + (BADGE.n ? ` <span class="nbadge">${BADGE.n}</span>` : '');
   if (navigator.setAppBadge) (BADGE.n ? navigator.setAppBadge(BADGE.n) : navigator.clearAppBadge()).catch(() => {});
@@ -1259,10 +1266,10 @@ async function pageCounts(id) {
   };
   try {
     const list = await api('counts');
-    const ST = { open: [t('In progress'), 'amber'], done: [t('Confirmed'), 'ok'], cancelled: [t('Cancelled'), 'grey'] };
+    const ST = { open: [t('In progress'), 'amber'], checking: [t('Checking'), 'amber'], done: [t('Confirmed'), 'ok'], cancelled: [t('Cancelled'), 'grey'] };
     listEl.innerHTML = list.length ? list.map((c) => `<li class="card"><a class="head" href="#/counts/${c.id}" style="text-decoration:none"><div>
       <div class="title">${countNo(c.count_no)} · ${esc(niceDateTime(c.started_at))}<span class="badge ${ST[c.status][1]}">${esc(ST[c.status][0])}</span></div>
-      <div class="sub">${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${t('{d} of {n} counted', { d: c.done, n: c.lines })}${c.status === 'done' ? ' · ' + t('{n} differences', { n: c.diffs }) : ''}${c.note ? ' · ' + esc(c.note) : ''}</div>
+      <div class="sub">${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${t('{d} of {n} counted', { d: c.done, n: c.lines })}${c.status === 'done' ? ' · ' + t('{n} differences', { n: c.diffs }) : ''}${c.status === 'checking' ? ' · <b class="neg">' + t('{n} to check', { n: c.to_check }) + '</b>' : ''}${c.note ? ' · ' + esc(c.note) : ''}</div>
       </div></a></li>`).join('') : `<li class="empty">${t('No counts yet.')}</li>`;
   } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
 }
@@ -1358,11 +1365,12 @@ async function countScreen(id) {
   app.innerHTML = `<p class="note">${t('Loading…')}</p>`;
   let c;
   try { [c] = await Promise.all([api('counts/' + id), CATS.length ? null : loadCats()]); } catch (e) { app.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
-  const open = c.status === 'open';
+  const open = c.status === 'open', checking = c.status === 'checking';
   let showExp = true, q = '', onlyLeft = false;
   app.innerHTML = `<div class="page-head"><h1>${countNo(c.count_no)}</h1><a class="btn-plain" href="#/counts">← ${t('All counts')}</a></div>
     <p class="note">${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${t('started {d}', { d: niceDateTime(c.started_at) })}${c.note ? ' · ' + esc(c.note) : ''}</p>
     <div id="sum" class="info" style="margin:12px 0"></div>
+    <div id="check"></div>
     <input type="search" id="q" placeholder="${esc(t('Find a part'))}" style="margin-bottom:10px">
     <div class="chips"><button type="button" class="chip" data-x="exp" aria-pressed="true">${t('Show expected')}</button>
       ${open ? `<button type="button" class="chip" data-x="left" aria-pressed="false">${t('Not counted yet')}</button>` : ''}
@@ -1372,19 +1380,64 @@ async function countScreen(id) {
     ${open ? `<div class="actions"><button type="button" class="ybox small" data-act="confirm">${t('Review and confirm')}</button>
       <button type="button" class="btn-plain btn-danger" data-act="cancel">${t('Cancel count')}</button></div>` : ''}`;
   const tbody = app.querySelector('tbody'), sum = app.querySelector('#sum');
-  const base = (l) => (c.status === 'done' ? (l.stock_at_confirm ?? l.expected) : l.expected);
+  const base = (l) => (c.status !== 'open' ? (l.stock_at_confirm ?? l.expected) : l.expected);
+  const CHECK = { pending: ['To check', 'neg'], applied: ['Applied', 'ok-t'], matched: ['Recounted ✓', 'ok-t'], kept: ['Kept stock', 'note'] };
+  const checkTag = (l) => (l.check_status && CHECK[l.check_status] ? `<br><small class="${CHECK[l.check_status][1]}">${t(CHECK[l.check_status][0])}</small>` : '');
   function summary() {
     const done = c.lines.filter((l) => l.counted !== null);
     const diffs = done.filter((l) => l.counted !== base(l));
     const big = diffs.filter((l) => isBig(base(l), l.counted)).length;
-    sum.innerHTML = `<h3>${t('{d} of {n} counted', { d: done.length, n: c.lines.length })}</h3>${t('{n} differences so far', { n: diffs.length })}${big ? ` · <b class="neg">⚠ ${t('{n} big', { n: big })}</b>` : ''}${c.status === 'done' ? ' · ' + t('Confirmed {d}', { d: niceDateTime(c.finished_at) }) : ''}`;
+    const pendN = c.lines.filter((l) => l.check_status === 'pending').length;
+    sum.innerHTML = `<h3>${t('{d} of {n} counted', { d: done.length, n: c.lines.length })}${checking ? ' · ' + t('{n} to check', { n: pendN }) : ''}</h3>${t('{n} differences so far', { n: diffs.length })}${big ? ` · <b class="neg">⚠ ${t('{n} big', { n: big })}</b>` : ''}${c.status !== 'open' && c.finished_at ? ' · ' + t('Confirmed {d}', { d: niceDateTime(c.finished_at) }) : ''}`;
+    drawCheck();
   }
+  // "To check": differences waiting for Apply / Recount / Keep stock
+  const checkEl = app.querySelector('#check');
+  function drawCheck() {
+    const pend = c.lines.filter((l) => l.check_status === 'pending');
+    if (!checking || !pend.length) { checkEl.innerHTML = ''; return; }
+    pend.sort((a, b) => (isBig(b.stock_at_confirm, b.counted) - isBig(a.stock_at_confirm, a.counted)) || (Math.abs(b.counted - b.stock_at_confirm) - Math.abs(a.counted - a.stock_at_confirm)));
+    checkEl.innerHTML = `<div class="panel check-panel"><h2>${t('To check: {n}', { n: pend.length })}</h2>
+      <p class="note">${t('Stock is not changed until you press Apply. Apply changes stock by the difference, so anything sent or received since is still right.')}</p>
+      ${pend.map((l) => { const d = l.counted - l.stock_at_confirm; return `<div class="chk-row${isBig(l.stock_at_confirm, l.counted) ? ' big' : ''}" data-l="${l.id}">
+        <div><b>${isBig(l.stock_at_confirm, l.counted) ? '⚠ ' : ''}${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}</b> <small class="note">${esc(l.sku)}</small><br>
+          ${t('Stock {s}, counted {c}', { s: l.stock_at_confirm, c: l.counted })} · <b class="neg">${d > 0 ? '+' + d : d}</b></div>
+        <div class="actions"><button type="button" class="ybox small" data-chk="apply">${t('Apply')}</button>
+          <button type="button" class="btn-plain" data-chk="recount">${t('Recount')}</button><button type="button" class="btn-plain" data-chk="keep">${t('Keep stock')}</button></div>
+        <div data-rc></div></div>`; }).join('')}
+      ${pend.length > 1 ? `<div class="actions"><button type="button" class="ybox small white" data-chk="all">${t('Apply all {n}', { n: pend.length })}</button></div>` : ''}</div>`;
+  }
+  checkEl.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-chk]'); if (!b) return;
+    const act = b.dataset.chk, rowEl = b.closest('[data-l]');
+    try {
+      if (act === 'all') {
+        if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = t('Sure? Tap again to apply all'); return; }
+        await api(`counts/${id}/apply-all`, { method: 'POST', body: {} }); toast(t('All differences applied'));
+      } else if (act === 'recount') {
+        const box = rowEl.querySelector('[data-rc]');
+        box.innerHTML = `<div class="pinrow"><label>${t('New count')}<input type="number" inputmode="numeric" min="0" step="1" data-rcn></label>
+          <button type="button" class="ybox small" data-chk="recount-save">${t('Save')}</button></div>`;
+        box.querySelector('[data-rcn]').focus();
+        return;
+      } else if (act === 'recount-save') {
+        const v = rowEl.querySelector('[data-rcn]').value;
+        if (v === '') return toast(t('Type the new count'));
+        const r = await api(`counts/${id}/lines/${rowEl.dataset.l}/recount`, { method: 'POST', body: { counted: Number(v) } });
+        toast(r.match ? t('Recount matches the stock. Nothing to change.') : t('Recount saved. Still different, so it stays to check.'));
+      } else {
+        await api(`counts/${id}/lines/${rowEl.dataset.l}/${act}`, { method: 'POST', body: {} });
+        toast(act === 'apply' ? t('Applied') : t('Kept stock as it is'));
+      }
+      countScreen(id); refreshBadge();
+    } catch (e) { toast(e.message); }
+  });
   function row(l) {
     const d = l.counted === null ? '' : l.counted - base(l);
     return `<tr data-id="${l.id}" class="${l.counted !== null && isBig(base(l), l.counted) ? 'big' : ''}"><td>${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
       <td class="num exp">${base(l)}</td>
       <td class="num">${open ? `<input type="number" inputmode="numeric" min="0" step="1" value="${l.counted ?? ''}" data-line="${l.id}" aria-label="${esc(t('Counted'))}">` : (l.counted ?? '–')}</td>
-      <td class="num diff ${d !== '' && d !== 0 ? 'neg' : ''}">${diffText(base(l), l.counted)}</td></tr>`;
+      <td class="num diff ${d !== '' && d !== 0 ? 'neg' : ''}">${diffText(base(l), l.counted)}${checkTag(l)}</td></tr>`;
   }
   function draw() {
     const s = q.trim().toLowerCase();
@@ -1469,7 +1522,7 @@ async function countScreen(id) {
         ${diffs.some((l) => isBig(l.expected, l.counted)) ? `<p class="neg">⚠ ${t('Big differences (10+ units or 20%+) are listed first. Worth a second look before you confirm.')}</p>` : ''}
         ${left ? `<p class="check bad">${t('{n} lines not counted. Their stock stays as it is.', { n: left })}</p>` : ''}
         ${diffs.length ? `<table class="vt"><tbody>${diffs.map((l) => `<tr class="${isBig(l.expected, l.counted) ? 'big' : ''}"><td>${isBig(l.expected, l.counted) ? '⚠ ' : ''}${esc(l.sku)} ${esc(l.name)}</td><td class="num">${l.expected} → ${l.counted}</td><td class="num neg">${l.counted - l.expected > 0 ? '+' : ''}${l.counted - l.expected}</td></tr>`).join('')}</tbody></table>` : ''}
-        <p class="note">${t('Differences are saved as count adjustments. This can\'t be undone, but later corrections are just new adjustments.')}</p>
+        <p class="note">${t('Matching lines are confirmed now. Differences go to a "To check" list, where you apply them one by one (or all at once).')}</p>
         <div data-moved></div>
         <div class="actions"><button type="button" class="ybox small" data-act="do-confirm">${t('Confirm count')}</button><button type="button" class="btn-plain" data-act="close-c">${t('Back')}</button></div></div>`;
       confirmEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1478,7 +1531,8 @@ async function countScreen(id) {
     if (act === 'do-confirm' || act === 'force-confirm') {
       try {
         const r = await api(`counts/${id}/confirm`, { method: 'POST', body: { confirm: act === 'force-confirm' } });
-        toast(t('Count confirmed: {d} adjustments made', { d: r.differences }));
+        toast(r.differences ? t('Count confirmed: {d} differences to check', { d: r.differences }) : t('Count confirmed: everything matched'));
+        refreshBadge();
         countScreen(id);
       } catch (e) {
         if (e.status === 409) {
@@ -2063,6 +2117,7 @@ function showLang() {
   langBtn.title = LANG === 'pt' ? 'Switch to English' : 'Mudar para português';
   nav.querySelectorAll('a[data-page]').forEach((a) => { a.textContent = t(a.dataset.label); });
   if (typeof BADGE !== 'undefined' && BADGE.n) nav.querySelector('a[data-page="send"]').insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.n}</span>`);
+  if (typeof BADGE !== 'undefined' && BADGE.c) nav.querySelector('a[data-page="counts"]').insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.c}</span>`);
 }
 langBtn.addEventListener('click', () => {
   LANG = LANG === 'pt' ? 'en' : 'pt';

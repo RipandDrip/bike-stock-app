@@ -275,6 +275,17 @@ const PT = {
   'Fix them in Excel and import that file again.': 'Corrija no Excel e importe esse arquivo de novo.', 'Show what will be added': 'Mostrar o que será adicionado', 'new ID': 'ID novo',
   'Proceed': 'Continuar', 'Stop': 'Parar', 'Stopped. Nothing was saved.': 'Parado. Nada foi salvo.', 'no free ID left': 'não há ID livre',
   'Adding to existing parts: {e}': 'Somando às peças existentes: {e}', '{u} units added to existing parts.': '{u} unidades somadas às peças existentes.', '{n} rows were skipped.': '{n} linha(s) foram puladas.',
+  // checking count differences
+  'To check': 'A conferir', 'Applied': 'Aplicado', 'Recounted ✓': 'Recontado ✓', 'Kept stock': 'Estoque mantido', 'To check: {n}': 'A conferir: {n}',
+  'Stock is not changed until you press Apply. Apply changes stock by the difference, so anything sent or received since is still right.': 'O estoque só muda quando você toca em Aplicar. Aplicar muda o estoque pela diferença, então o que foi enviado ou recebido depois continua certo.',
+  'Stock {s}, counted {c}': 'Estoque {s}, contado {c}', 'Apply': 'Aplicar', 'Recount': 'Recontar', 'Keep stock': 'Manter estoque', 'Apply all {n}': 'Aplicar todos ({n})',
+  'Sure? Tap again to apply all': 'Certeza? Toque de novo para aplicar todos', 'All differences applied': 'Todas as diferenças aplicadas', 'New count': 'Nova contagem',
+  'Type the new count': 'Digite a nova contagem', 'Recount matches the stock. Nothing to change.': 'A recontagem bate com o estoque. Nada a mudar.',
+  'Recount saved. Still different, so it stays to check.': 'Recontagem salva. Ainda diferente, então continua a conferir.', 'Kept stock as it is': 'Estoque mantido como está',
+  '{n} to check': '{n} a conferir', 'Count confirmed: {d} differences to check': 'Contagem confirmada: {d} diferença(s) a conferir',
+  'Count confirmed: everything matched': 'Contagem confirmada: tudo bateu', 'Checking': 'Conferindo',
+  'Matching lines are confirmed now. Differences go to a "To check" list, where you apply them one by one (or all at once).': 'As linhas que batem são confirmadas agora. As diferenças vão para uma lista "A conferir", onde você aplica uma por uma (ou todas de uma vez).',
+  'This line has already been checked': 'Esta linha já foi conferida', 'Nothing left to check': 'Não há mais nada a conferir',
 };
 
 // Server messages with names or numbers in them

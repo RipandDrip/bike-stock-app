@@ -32,7 +32,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '4';
+const SCHEMA_VERSION = '5';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -92,6 +92,10 @@ async function ensureSchema(db) {
   ]);
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
+  // Version 5: count differences are checked one by one (check_status: null = no check needed, pending, applied, matched, kept)
+  for (const c of ['check_status TEXT', 'decided_at TEXT', 'decided_by TEXT']) {
+    try { await db.prepare(`ALTER TABLE count_lines ADD COLUMN ${c}`).run(); } catch (e) { /* already there */ }
+  }
   await db.batch([
     // Version 4: shop requests (sent from the shop page), shop sign-ins and phone notifications
     db.prepare(`CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, req_no INTEGER NOT NULL UNIQUE, shop_ix INTEGER NOT NULL, shop TEXT NOT NULL,
@@ -488,8 +492,9 @@ async function listParts(db) {
     db.prepare('SELECT variant_id, SUM(qty) AS stock, MAX(at) AS last_move FROM moves GROUP BY variant_id'),
     db.prepare('SELECT part_id, MIN(id) AS photo_id, COUNT(*) AS n FROM photos WHERE deleted = 0 GROUP BY part_id'),
     // last confirmed count per colour / used version (only lines that were really counted)
-    db.prepare(`SELECT cl.variant_id, MAX(c.finished_at) AS at FROM count_lines cl JOIN counts c ON c.id = cl.count_id
-      WHERE c.status = 'done' AND cl.counted IS NOT NULL GROUP BY cl.variant_id`),
+    db.prepare(`SELECT cl.variant_id, MAX(COALESCE(cl.decided_at, c.finished_at)) AS at FROM count_lines cl JOIN counts c ON c.id = cl.count_id
+      WHERE c.status IN ('done', 'checking') AND cl.counted IS NOT NULL AND (cl.check_status IS NULL OR cl.check_status IN ('applied', 'matched'))
+      GROUP BY cl.variant_id`),
   ]);
   const stock = Object.fromEntries(s.results.map((r) => [r.variant_id, r]));
   const counted = Object.fromEntries(lc.results.map((r) => [r.variant_id, r.at]));
@@ -999,6 +1004,71 @@ async function createShipment(db, who, body, extra) {
 //                                     If stock moved while the count was open, the first try answers 409 with those lines.
 // POST /api/counts/<id>/cancel
 // ---------------------------------------------------------------------
+// ---------------------------------------------------------------------
+// Checking count differences (count status "checking")
+// POST /api/counts/<id>/lines/<line>/apply      stock changes by (counted − stock when confirmed)
+// POST /api/counts/<id>/lines/<line>/recount    { counted } – compared with stock now
+// POST /api/counts/<id>/lines/<line>/keep       stock stays as it is
+// POST /api/counts/<id>/apply-all
+// ---------------------------------------------------------------------
+async function countCheck(request, db, parts, who, count) {
+  const now = new Date().toISOString();
+  const id = count.id;
+  const ref = `COUNT-${String(count.count_no).padStart(4, '0')}`;
+  const all = await countLines(db, id);
+  const pending = all.filter((l) => l.check_status === 'pending');
+  const costOf = async () => {
+    const { results } = await db.prepare(`SELECT v.id, COALESCE(v.cost_pence, p.cost_pence) AS cost FROM variants v JOIN parts p ON p.id = v.part_id
+      WHERE v.id IN (SELECT variant_id FROM count_lines WHERE count_id = ?)`).bind(id).all();
+    return Object.fromEntries(results.map((c) => [c.id, c.cost]));
+  };
+  const applyStmts = (lines, cost) => lines.flatMap((l) => [
+    ...(l.counted !== l.stock_at_confirm ? [moveStmt(db, { variant_id: l.variant_id, type: 'count', qty: l.counted - l.stock_at_confirm, cost_pence: cost[l.variant_id],
+      ref_id: l.id, batch_id: id, note: ref }, who, now)] : []),
+    db.prepare("UPDATE count_lines SET check_status = 'applied', decided_at = ?, decided_by = ?, updated_at = ? WHERE id = ?").bind(now, who, now, l.id),
+  ]);
+  const finish = (left) => db.prepare('UPDATE counts SET status = ?, updated_at = ? WHERE id = ?').bind(left ? 'checking' : 'done', now, id);
+  if (parts[2] === 'apply-all') {
+    if (!pending.length) throw new HttpError(400, 'Nothing left to check');
+    const cost = await costOf();
+    await db.batch([...applyStmts(pending, cost), finish(0),
+      logStmt(db, who, 'counts', id, 'count differences applied', { count_no: count.count_no, lines: pending.slice(0, 50).map((l) => ({ sku: l.sku, qty: l.counted - l.stock_at_confirm })) })]);
+    return json({ ok: true, left: 0 });
+  }
+  const line = pending.find((l) => l.id === parts[3]);
+  if (!line) throw new HttpError(409, 'This line has already been checked');
+  const left = pending.length - 1;
+  const action = parts[4];
+  if (action === 'apply') {
+    const cost = await costOf();
+    await db.batch([...applyStmts([line], cost), finish(left),
+      logStmt(db, who, 'counts', id, 'count difference applied', { count_no: count.count_no, sku: line.sku, qty: line.counted - line.stock_at_confirm })]);
+    return json({ ok: true, left });
+  }
+  if (action === 'keep') {
+    await db.batch([
+      db.prepare("UPDATE count_lines SET check_status = 'kept', decided_at = ?, decided_by = ?, updated_at = ? WHERE id = ?").bind(now, who, now, line.id),
+      finish(left),
+      logStmt(db, who, 'counts', id, 'count difference kept (stock not changed)', { count_no: count.count_no, sku: line.sku, counted: line.counted, stock: line.stock_at_confirm }),
+    ]);
+    return json({ ok: true, left });
+  }
+  if (action === 'recount') {
+    const body = await request.json();
+    const n = wholeNumber(body.counted, 'Count', { min: 0, zero: true });
+    // A recount is compared with the stock right now
+    const match = n === line.stock_now;
+    await db.batch([
+      db.prepare('UPDATE count_lines SET counted = ?, stock_at_confirm = ?, check_status = ?, decided_at = ?, decided_by = ?, updated_at = ? WHERE id = ?')
+        .bind(n, line.stock_now, match ? 'matched' : 'pending', match ? now : null, match ? who : null, now, line.id),
+      finish(match ? left : left + 1),
+      logStmt(db, who, 'counts', id, 'recounted', { count_no: count.count_no, sku: line.sku, counted: n, stock: line.stock_now }),
+    ]);
+    return json({ ok: true, match, left: match ? left : left + 1 });
+  }
+  throw new HttpError(404, 'Not found');
+}
+
 async function countLines(db, id) {
   const { results } = await db.prepare(`SELECT cl.*, v.sku, v.colour, v.used, p.part_no, p.name, p.category_id, p.id AS part_id,
       (SELECT COALESCE(SUM(qty), 0) FROM moves m WHERE m.variant_id = cl.variant_id) AS stock_now
@@ -1010,7 +1080,8 @@ async function handleCounts(request, db, parts, who) {
   const now = new Date().toISOString();
   if (parts.length === 1 && request.method === 'GET') {
     const { results } = await db.prepare(`SELECT c.*, COUNT(cl.id) AS lines, COUNT(cl.counted) AS done,
-        SUM(CASE WHEN cl.counted IS NOT NULL AND cl.counted != COALESCE(cl.stock_at_confirm, cl.expected) THEN 1 ELSE 0 END) AS diffs
+        SUM(CASE WHEN cl.counted IS NOT NULL AND cl.counted != COALESCE(cl.stock_at_confirm, cl.expected) THEN 1 ELSE 0 END) AS diffs,
+        SUM(CASE WHEN cl.check_status = 'pending' THEN 1 ELSE 0 END) AS to_check
       FROM counts c LEFT JOIN count_lines cl ON cl.count_id = c.id GROUP BY c.id ORDER BY c.count_no DESC LIMIT 100`).all();
     return json(results);
   }
@@ -1046,6 +1117,9 @@ async function handleCounts(request, db, parts, who) {
   const count = await db.prepare('SELECT * FROM counts WHERE id = ?').bind(id).first();
   if (!count) throw new HttpError(404, 'Count not found');
   if (parts.length === 2 && request.method === 'GET') return json({ ...count, lines: await countLines(db, id) });
+  if (count.status === 'checking' && request.method === 'POST' && (parts[2] === 'apply-all' || (parts[2] === 'lines' && parts.length === 5))) {
+    return countCheck(request, db, parts, who, count);
+  }
   if (count.status !== 'open') throw new HttpError(400, 'This count is already finished');
   if (parts.length === 3 && parts[2] === 'lines' && request.method === 'PUT') {
     const body = await request.json();
@@ -1076,16 +1150,12 @@ async function handleCounts(request, db, parts, who) {
     if (moved.length && !body.confirm) {
       throw new HttpError(409, 'Stock moved while this count was open', { moved: moved.map((l) => ({ sku: l.sku, name: l.name, expected: l.expected, stock_now: l.stock_now, counted: l.counted })) });
     }
-    const { results: costs } = await db.prepare(`SELECT v.id, COALESCE(v.cost_pence, p.cost_pence) AS cost FROM variants v JOIN parts p ON p.id = v.part_id
-      WHERE v.id IN (SELECT variant_id FROM count_lines WHERE count_id = ?)`).bind(id).all();
-    const cost = Object.fromEntries(costs.map((c) => [c.id, c.cost]));
-    const ref = `COUNT-${String(count.count_no).padStart(4, '0')}`;
+    // Differences are NOT applied yet: they wait in the "To check" list (Apply / Recount / Keep stock)
     const diffs = counted.filter((l) => l.counted !== l.stock_now);
+    const diffIds = new Set(diffs.map((l) => l.id));
     await db.batch([
-      ...counted.map((l) => db.prepare('UPDATE count_lines SET stock_at_confirm = ? WHERE id = ?').bind(l.stock_now, l.id)),
-      ...diffs.map((l) => moveStmt(db, { variant_id: l.variant_id, type: 'count', qty: l.counted - l.stock_now, cost_pence: cost[l.variant_id],
-        ref_id: l.id, batch_id: id, note: ref }, who, now)),
-      db.prepare("UPDATE counts SET status = 'done', finished_at = ?, updated_at = ? WHERE id = ?").bind(now, now, id),
+      ...counted.map((l) => db.prepare('UPDATE count_lines SET stock_at_confirm = ?, check_status = ? WHERE id = ?').bind(l.stock_now, diffIds.has(l.id) ? 'pending' : null, l.id)),
+      db.prepare('UPDATE counts SET status = ?, finished_at = ?, updated_at = ? WHERE id = ?').bind(diffs.length ? 'checking' : 'done', now, now, id),
       logStmt(db, who, 'counts', id, 'count confirmed', { count_no: count.count_no, counted: counted.length, differences: diffs.length,
         lines: diffs.slice(0, 50).map((l) => ({ sku: l.sku, qty: l.counted - l.stock_now })) }),
     ]);
@@ -1354,7 +1424,8 @@ async function requestSummary(db) {
     db.prepare("SELECT COUNT(*) AS n FROM requests WHERE status = 'new'"),
     db.prepare("SELECT r.req_no, r.shop, r.staff_name, (SELECT COUNT(*) FROM request_lines rl WHERE rl.request_id = r.id) AS lines FROM requests r WHERE status = 'new' ORDER BY req_no DESC LIMIT 1"),
   ]);
-  return { new: n.results[0].n, latest: last.results[0] || null };
+  const tc = await db.prepare("SELECT COUNT(*) AS n FROM count_lines cl JOIN counts c ON c.id = cl.count_id WHERE c.status = 'checking' AND cl.check_status = 'pending'").first();
+  return { new: n.results[0].n, latest: last.results[0] || null, to_check: tc.n };
 }
 async function handleRequests(request, db, parts, who) {
   const now = new Date().toISOString();
