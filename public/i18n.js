@@ -339,6 +339,7 @@ const PT = {
   'That username is already used': 'Esse usuário já está em uso', 'Choose what this login can do': 'Escolha o que este login pode fazer', 'Choose the shop': 'Escolha a loja',
   'Login not found': 'Login não encontrado', 'Change your own login under My account': 'Mude o seu próprio login em Minha conta',
   'This login has no shop. Ask the warehouse.': 'Este login não tem loja. Fale com o depósito.', 'Use the shop page': 'Use a página da loja',
+  "Optional. A main category's range can include its sub-categories' ranges; other ranges must not overlap.": 'Opcional. A faixa de uma categoria principal pode incluir as faixas das subcategorias; as outras faixas não podem se sobrepor.',
   'new': 'nova', 'its sub-category could not be made': 'não deu para criar a subcategoria',
   // re-upload and export
   'Download my parts list': 'Baixar minha lista de peças',

@@ -585,13 +585,24 @@ const IMPORT_HEAD = ['ID', 'Name', 'Colour', 'Quantity', 'Cost', 'Sell', 'Order 
 // A heading row (e.g. "ELECTRICAL"): only a name, written in capitals
 const isHeading = (name, others) => /[A-Z]/.test(name) && name === name.toUpperCase() && others.every((x) => x === '');
 const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-/&])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
-// Free blocks of 100 numbers (not used by any category range or part) for new sub-categories
-function freeBlock(taken, size) {
-  for (let n = 1000; n + size - 1 <= 999999; n += 100) {
-    const to = n + size - 1;
-    if (taken.some(([a, b]) => a <= to && b >= n)) continue;
-    if (PARTS.some((p) => Number(p.part_no) >= n && Number(p.part_no) <= to)) continue;
-    taken.push([n, to]); return [n, to];
+// A main category's range may include its own sub-categories' ranges; any other overlap is refused.
+const rangeRelated = (r, c) => r.id === c.parent_id || (r.parent || null) === c.id;
+// A free block of numbers for a new category: inside its main category's range if that has one, else from 1000 up in steps of 100.
+// Free = no clash with another category's range and no part already using a number in it.
+function freeBlock(taken, size, c) {
+  const parent = c.parent_id ? catById(c.parent_id) : null;
+  // (not inside a range the app itself just suggested for a new main category: that one is only for the parts directly in it)
+  const tries = hasRange(parent) && !parent.autoRange ? [[parent.range_from, parent.range_to, 1]] : [];
+  tries.push([1000, 999999, 100]);
+  for (const [lo, hi, step] of tries) {
+    const inside = step === 1;
+    for (let n = lo; n + size - 1 <= hi; n += step) {
+      const to = n + size - 1;
+      const hit = taken.find((r) => r.a <= to && r.b >= n && !(inside && rangeRelated(r, c)));
+      if (hit) { if (step === 1) n = hit.b - step + 1; continue; }
+      if (PARTS.some((p) => Number(p.part_no) >= n && Number(p.part_no) <= to)) continue;
+      taken.push({ a: n, b: to, id: c.id || c.key, parent: c.parent_id || null, name: c.name, fresh: true }); return [n, to];
+    }
   }
   return null;
 }
@@ -603,8 +614,7 @@ function freeBlock(taken, size) {
 function buildImport(input, chosenId, overrides = {}) {
   const book = input && input.sheets ? input.sheets : null;
   const sheets = book || [{ name: '', rows: input }];
-  const taken = CATS.filter((c) => !c.deleted && hasRange(c)).map((c) => [c.range_from, c.range_to]);
-  const nTaken = taken.length;
+  const taken = CATS.filter((c) => !c.deleted && hasRange(c)).map((c) => ({ a: c.range_from, b: c.range_to, id: c.id, parent: c.parent_id || null, name: c.name }));
   const newSubs = new Map();  // key -> { key, name, parent_id, range_from, range_to, groups: [] }
   const newMains = new Map(); // key -> { key, id: 'new-main:…', tab, name, parent_id: null, isNew, skip }
   let headingsIgnored = 0;
@@ -731,7 +741,7 @@ function buildImport(input, chosenId, overrides = {}) {
   // numbers inside a category's sub-categories are skipped, so new IDs stay in that category itself
   function nextId(c) {
     for (let n = c.range_from; n <= c.range_to; n++) {
-      if (usedNos.has(String(n)) || CATS.some((s) => s.parent_id === c.id && !s.deleted && inRange(s, n))) continue;
+      if (usedNos.has(String(n)) || [...CATS, ...newSubs.values()].some((s) => s.parent_id === c.id && !s.deleted && inRange(s, n))) continue;
       usedNos.add(String(n)); return String(n);
     }
     return null;
@@ -743,7 +753,7 @@ function buildImport(input, chosenId, overrides = {}) {
     const match = findMatch(g);
     if (match) {
       if (match.deleted) { dropGroup(g, t('ID {x} is an archived part. Restore it first.', { x: g.part_no })); continue; }
-      seenInFile.set(normName(g.name), g);
+      seenInFile.set(match.category_id + '|' + normName(g.name), g);
       if (g.newSub) g.newSub.used = true;
       const ch = changesFor(g, match);
       if (ch.colourNote) bad.push({ line: g.lines[0], tab: g.tab, si: g.si, raw: g.rows[0].raw, why: `${match.part_no} ${match.name} ${ch.colourNote}` });
@@ -773,11 +783,12 @@ function buildImport(input, chosenId, overrides = {}) {
     else if (chosen.isNew) { g.category_id = chosen.id; g.needsId = true; g.newMain = chosen; }
     else if (!hasRange(chosen)) catWhy = t('no ID, and {c} has no number range to take one from', { c: catPath(chosen.id) });
     else { g.category_id = chosen.id; g.needsId = true; }
-    // duplicate names (in the app, or earlier in this file)
+    // duplicate names: the same name in the same category (in the app, or earlier in this file). Same name in another category is fine.
     const nn = normName(g.name);
-    const existing = appByName.get(nn);
-    const fileTwin = seenInFile.get(nn);
-    seenInFile.set(nn, g);
+    const catKey = g.newSub ? 'new:' + g.newSub.key : g.category_id || null;
+    const existing = catKey ? (g.newSub ? null : PARTS.find((p) => p.category_id === catKey && normName(p.name) === nn) || null) : appByName.get(nn);
+    const fileTwin = seenInFile.get((catKey || '') + '|' + nn);
+    seenInFile.set((catKey || '') + '|' + nn, g);
     if (existing || fileTwin) {
       const target = existing || null;
       const liveV = target ? target.variants.filter((v) => !v.deleted && !v.used) : [];
@@ -791,27 +802,32 @@ function buildImport(input, chosenId, overrides = {}) {
     g.include = true;
     ready.push(g);
   }
-  // Number ranges for new categories. You can set them yourself in the check popup (they must not overlap another range).
-  // Otherwise: new sub-categories get a free block of 100 IDs (more if needed); a new main category gets one only if
-  // parts directly in it need IDs.
-  const manual = (ns) => { const o = overrides[ns.key]; return !!o && (String(o.from ?? '') !== '' || String(o.to ?? '') !== ''); };
-  const items = [...[...newMains.values()].filter((m) => !m.skip), ...newSubs.values()];
-  for (const ns of items.sort((a, b) => manual(b) - manual(a))) {
-    const o = overrides[ns.key];
+  // Number ranges for new categories. You can set them yourself in the check popup. A main category's range may include
+  // its sub-categories' ranges; other overlaps are refused. Otherwise: new sub-categories get a free block of 100 IDs
+  // (inside their main category's range if it has one); a new main category gets one only if parts directly in it need
+  // IDs, and you can clear it to make the main category without a range.
+  const ov = (ns) => overrides[ns.key];
+  const manual = (ns) => { const o = ov(ns); return !!o && (String(o.from ?? '') !== '' || String(o.to ?? '') !== ''); };
+  const cleared = (ns) => ns.isNew && !!ov(ns) && !manual(ns);
+  const mains = [...newMains.values()].filter((m) => !m.skip);
+  const subs = [...newSubs.values()];
+  const order = [...mains.filter(manual), ...subs.filter(manual), ...mains.filter((m) => !manual(m)), ...subs.filter((x) => !manual(x))];
+  for (const ns of order) {
+    const o = ov(ns);
     if (manual(ns)) {
       if (String(o.from ?? '') === '' || String(o.to ?? '') === '') { ns.rangeError = t('Fill in both ends of the number range, or neither'); continue; }
       const a = Number(o.from), b = Number(o.to);
-      const clash = (x, y) => CATS.find((c) => !c.deleted && hasRange(c) && c.range_from <= y && c.range_to >= x);
+      const clash = taken.find((r) => r.a <= b && r.b >= a && !rangeRelated(r, ns));
       if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b > 999999 || a > b) ns.rangeError = t('Number range: "from" must be lower than "to"');
-      else if (clash(a, b)) ns.rangeError = t('That number range overlaps with "{x}"', { x: clash(a, b).name });
-      else if (taken.slice(nTaken).some(([x, y]) => x <= b && y >= a)) ns.rangeError = t('That number range overlaps another new category');
-      if (!ns.rangeError) { ns.range_from = a; ns.range_to = b; taken.push([a, b]); }
+      else if (clash) ns.rangeError = clash.fresh ? t('That number range overlaps another new category') : t('That number range overlaps with "{x}"', { x: clash.name });
+      if (!ns.rangeError) { ns.range_from = a; ns.range_to = b; taken.push({ a, b, id: ns.id || ns.key, parent: ns.parent_id || null, name: ns.name, fresh: true }); }
       continue;
     }
+    if (cleared(ns)) continue;
     const n = [...groups.values()].filter((g) => (ns.isNew ? g.newMain === ns && g.needsId : g.newSub === ns)).length;
     if (ns.isNew && !n) continue;
-    const block = freeBlock(taken, Math.max(100, Math.ceil(n / 100) * 100));
-    if (block) { ns.range_from = block[0]; ns.range_to = block[1]; }
+    const block = freeBlock(taken, Math.max(100, Math.ceil(n / 100) * 100), ns);
+    if (block) { ns.range_from = block[0]; ns.range_to = block[1]; ns.autoRange = true; }
   }
   // IDs for rows without one (in file order, after duplicates are known so skipped ones don't use up numbers)
   const assign = (g) => {
@@ -820,7 +836,8 @@ function buildImport(input, chosenId, overrides = {}) {
     const id = hasRange(c) ? nextId(c) : null;
     if (!id) {
       const nc = g.newSub || g.newMain;
-      dropGroup(g, nc ? (nc.rangeError ? `${nc.name}: ${nc.rangeError}` : hasRange(nc) ? t('no free ID left in {c} ({r})', { c: nc.name, r: rangeText(nc) }) : t('no free number block for the new sub-category {c}', { c: nc.name })) : t('no free ID left in {c} ({r})', { c: catPath(c.id), r: rangeText(c) }));
+      dropGroup(g, nc ? (nc.rangeError ? `${nc.name}: ${nc.rangeError}` : hasRange(nc) ? t('no free ID left in {c} ({r})', { c: nc.name, r: rangeText(nc) })
+        : nc.isNew ? t('no ID, and {c} has no number range to take one from', { c: nc.name }) : t('no free number block for the new sub-category {c}', { c: nc.name })) : t('no free ID left in {c} ({r})', { c: catPath(c.id), r: rangeText(c) }));
       return false;
     }
     g.part_no = id;
@@ -2159,7 +2176,7 @@ async function pageCategories() {
         <label>${t('Part ID range from')}<input name="from" type="number" inputmode="numeric" min="0" value="${esc(c?.range_from ?? '')}" placeholder="1000"></label>
         <label>${t('to')}<input name="to" type="number" inputmode="numeric" min="0" value="${esc(c?.range_to ?? '')}" placeholder="1999"></label>
       </div>
-      <p class="note">${t('Optional. Ranges must not overlap.')}</p>
+      <p class="note">${t('Optional. A main category\'s range can include its sub-categories\' ranges; other ranges must not overlap.')}</p>
       <div class="actions">
         <button type="submit" class="ybox small">${t('Save')}</button>
         <button type="button" class="btn-plain" data-act="cancel">${t('Cancel')}</button>

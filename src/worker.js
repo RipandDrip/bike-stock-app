@@ -448,10 +448,11 @@ function cleanCategory(body) {
   if (out.range_from !== null && out.range_from > out.range_to) throw new HttpError(400, 'Number range: "from" must be lower than "to"');
   return out;
 }
-async function checkRangeOverlap(db, c, exceptId) {
+// A main category's range may include its own sub-categories' ranges; any other overlap is refused.
+async function checkRangeOverlap(db, c, exceptId, parentId) {
   if (c.range_from === null) return;
-  const clash = await db.prepare(`SELECT name FROM categories WHERE deleted = 0 AND id != ? AND range_from IS NOT NULL
-    AND range_from <= ? AND range_to >= ?`).bind(exceptId || '', c.range_to, c.range_from).first();
+  const clash = await db.prepare(`SELECT name FROM categories WHERE deleted = 0 AND id != ?1 AND range_from IS NOT NULL
+    AND range_from <= ?2 AND range_to >= ?3 AND id != ?4 AND COALESCE(parent_id, '') != ?1`).bind(exceptId || '-', c.range_to, c.range_from, parentId || '-').first();
   if (clash) throw new HttpError(400, `That number range overlaps with "${clash.name}"`);
 }
 async function handleCategories(request, db, parts, who) {
@@ -470,7 +471,7 @@ async function handleCategories(request, db, parts, who) {
       if (!parent) throw new HttpError(400, 'Main category not found');
       if (parent.parent_id) throw new HttpError(400, 'Sub-categories can only go inside a main category');
     }
-    await checkRangeOverlap(db, c, null);
+    await checkRangeOverlap(db, c, null, parent ? parent.id : null);
     const id = body.id && UUID_RE.test(body.id) ? body.id : crypto.randomUUID();
     const max = await db.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM categories WHERE COALESCE(parent_id, \'\') = ?').bind(parent ? parent.id : '').first();
     await db.batch([
@@ -485,7 +486,7 @@ async function handleCategories(request, db, parts, who) {
   if (!before) throw new HttpError(404, 'Category not found');
   if (parts.length === 2 && request.method === 'PUT') {
     const c = cleanCategory(await request.json());
-    await checkRangeOverlap(db, c, id);
+    await checkRangeOverlap(db, c, id, before.parent_id);
     await db.batch([
       db.prepare('UPDATE categories SET name = ?, range_from = ?, range_to = ?, updated_at = ? WHERE id = ?').bind(c.name, c.range_from, c.range_to, now, id),
       logStmt(db, who, 'categories', id, 'edit', changes(before, c)),
@@ -503,7 +504,7 @@ async function handleCategories(request, db, parts, who) {
       const parent = await db.prepare('SELECT deleted FROM categories WHERE id = ?').bind(before.parent_id).first();
       if (!parent || parent.deleted) throw new HttpError(400, 'Restore its main category first');
     }
-    if (!archive) await checkRangeOverlap(db, before, id);
+    if (!archive) await checkRangeOverlap(db, before, id, before.parent_id);
     await db.batch([
       db.prepare('UPDATE categories SET deleted = ?, updated_at = ? WHERE id = ?').bind(archive ? 1 : 0, now, id),
       logStmt(db, who, 'categories', id, parts[2], { name: before.name }),
