@@ -1033,3 +1033,6 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .card .inplace > .panel { margin: 0; border: 0; box-shadow: none; transform: none; background: transparent; }
 .card .alt { font-size: 15px; color: var(--muted); margin-top: 2px; }
 .card .alt b { font-weight: 600; color: var(--ink-soft, inherit); }
+.card .head.has-thumb > div:last-child { flex: 1; min-width: 0; }
+.card .row3 { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; }
+.card .row3 .used-tag { flex: none; margin: 0; }

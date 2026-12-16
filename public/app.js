@@ -210,10 +210,9 @@ async function pageParts() {
       const neg = all.some((v) => v.stock < 0);
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
-          <div class="title">${esc(p.part_no)} · ${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${usedTag}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
-          ${p.cost_pence != null || p.sell_pence != null ? `<div class="alt"><b>${t('Cost')}:</b> ${money(p.cost_pence)} · <b>${t('Sell')}:</b> ${money(p.sell_pence)}</div>` : ''}
-          ${p.order_name ? `<div class="alt"><b>${t('Order name')}:</b> ${esc(p.order_name)}</div>` : ''}
-          <div class="sub">${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</div>
+          <div class="title">${esc(PN(p))}${p.order_name ? ` (${esc(p.order_name)})` : ''}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
+          <div class="alt">ID: ${esc(p.part_no)} · ${t('Cost')}: ${money(p.cost_pence)} · ${t('Sell')}: ${money(p.sell_pence)}</div>
+          <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</span>${usedTag}</div>
         </div></div>
         <div class="details" hidden></div></li>`;
     }).join('') : `<li class="empty">${t('No parts match.')}</li>`;
