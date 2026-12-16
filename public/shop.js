@@ -49,7 +49,9 @@ function niceDateTime(iso) {
 }
 const reqNo = (n) => 'REQ-' + String(n).padStart(4, '0');
 const versionName = (v) => [v.colour || (v.used ? '' : ''), v.used ? t('Used') : ''].filter(Boolean).join(' · ');
-const lineName = (l) => `${l.part_no} · ${l.name}${l.colour || l.used ? ' – ' + versionName(l) : ''}`;
+// part names in Portuguese when the page is in PT-BR (if the warehouse has one)
+const PN = (x) => { if (LANG !== 'pt' || !x) return x ? x.name : ''; const p = x.name_pt ? x : STATE.parts.find((y) => y.part_no === x.part_no); return (p && p.name_pt) || x.name; };
+const lineName = (l) => `${l.part_no} · ${PN(l)}${l.colour || l.used ? ' – ' + versionName(l) : ''}`;
 
 // ---------- state ----------
 const STATE = { shops: [], shop: null, cats: [], parts: [], q: '', top: '', sub: '', view: 'parts' };
@@ -143,10 +145,10 @@ function showParts() {
   function draw() {
     const q = STATE.q.trim().toLowerCase();
     const hits = STATE.parts.filter((p) => (!STATE.top || topOf(p.category_id) === STATE.top) && (!STATE.sub || p.category_id === STATE.sub)
-      && (!q || [p.part_no, p.name, ...p.variants.map((v) => v.sku), ...p.variants.map((v) => v.colour)].some((x) => String(x || '').toLowerCase().includes(q))));
+      && (!q || [p.part_no, p.name, p.name_pt, ...p.variants.map((v) => v.sku), ...p.variants.map((v) => v.colour)].some((x) => String(x || '').toLowerCase().includes(q))));
     listEl.innerHTML = hits.length ? hits.slice(0, 200).map((p) => `<li class="card shop-part">
       <div class="head has-thumb">${p.photo_id ? `<a href="api/shop/photos/${p.photo_id}" target="_blank" rel="noopener"><img class="thumb" loading="lazy" alt="" src="api/shop/photos/${p.photo_id}?size=thumb"></a>` : '<div class="thumb none"></div>'}
-        <div><div class="title">${esc(p.name)}</div><div class="sub">${esc(p.part_no)}</div></div></div>
+        <div><div class="title">${esc(PN(p))}</div><div class="sub">${esc(p.part_no)}</div></div></div>
       <div class="details">${p.variants.map((v) => `<div class="shop-v">
         <div><b>${esc(versionName(v) || t('Standard'))}</b> <small class="note">${esc(v.sku)}</small><br><span class="${v.stock > 0 ? '' : 'neg'}">${esc(stockText(v.stock))}</span></div>
         <div class="qty" data-vid="${v.id}"><button type="button" class="x" data-d="-1" aria-label="${esc(t('Less'))}">−</button>
@@ -183,7 +185,7 @@ function showBasket() {
   const ids = Object.keys(BASKET);
   app.innerHTML = `${tabs()}<form class="panel" novalidate><h2>${t('Basket')}</h2>
     ${ids.length ? `<table class="vt"><thead><tr><th>${t('Part')}</th><th class="num">${t('In stock')}</th><th class="num">${t('Quantity')}</th><th></th></tr></thead><tbody>
-      ${ids.map((id) => { const v = variantById(id); return `<tr><td>${esc(lineName({ ...v, part_no: v.part.part_no, name: v.part.name }))}<br><small class="note">${esc(v.sku)}</small></td>
+      ${ids.map((id) => { const v = variantById(id); return `<tr><td>${esc(lineName({ ...v, part_no: v.part.part_no, name: v.part.name, name_pt: v.part.name_pt }))}<br><small class="note">${esc(v.sku)}</small></td>
         <td class="num${v.stock < BASKET[id] ? ' neg' : ''}">${v.stock}</td>
         <td class="num"><input type="number" inputmode="numeric" min="1" max="1000" step="1" value="${BASKET[id]}" data-vid="${id}" aria-label="${esc(t('Quantity'))}"></td>
         <td><button type="button" class="x" data-del="${id}" aria-label="${esc(t('Remove'))}">×</button></td></tr>`; }).join('')}</tbody></table>

@@ -29,6 +29,11 @@ function toPence(v) {
   if (!/^\d{1,6}(\.\d{1,2})?$/.test(v)) return undefined;
   return Math.round(parseFloat(v) * 100);
 }
+const CUR_SIGN = { GBP: '£', USD: '$', EUR: '€' };
+const curMoney = (c, cur) => (c === null || c === undefined ? '' : (CUR_SIGN[cur] || '') + (c / 100).toFixed(2));
+// today's rates (£ for $1 / €1), fetched once per page load
+let RATES = null;
+async function getRates() { if (!RATES) RATES = await api('rates'); return RATES; }
 const penceIn = (p) => (p === null || p === undefined ? '' : (p / 100).toFixed(2));
 function niceDateTime(iso) {
   const d = new Date(iso);
@@ -73,7 +78,13 @@ let CATS = [];   // all categories, archived too
 let PARTS = [];  // all parts, archived too, with variants and stock
 let SETTINGS = { shops: ['Shop 1', 'Shop 2'] };
 async function loadCats() { CATS = await api('categories'); return CATS; }
-async function loadParts() { PARTS = await api('parts'); return PARTS; }
+async function loadParts() { PARTS = await api('parts'); PT_BY_NO = new Map(PARTS.filter((p) => p.name_pt).map((p) => [p.part_no, p.name_pt])); return PARTS; }
+// Part names in the language the app is shown in: Portuguese (if there is one) when the app is in PT-BR
+let PT_BY_NO = new Map();
+const PN = (x) => (LANG === 'pt' && x ? x.name_pt || PT_BY_NO.get(x.part_no) || x.name : x ? x.name : '');
+const PNOTES = (p) => (LANG === 'pt' && p.notes_pt ? p.notes_pt : p.notes);
+// search text for a part: both languages
+const PSEARCH = (p) => [p.part_no, p.name, p.name_pt, p.order_name, p.notes, p.notes_pt];
 let TEMP_CATS = []; // new main categories from an Excel import, until they are really made
 const catById = (id) => CATS.find((c) => c.id === id) || TEMP_CATS.find((c) => c.id === id);
 const mainCats = (all = false) => CATS.filter((c) => !c.parent_id && (all || !c.deleted));
@@ -166,7 +177,7 @@ async function pageParts() {
     const vs = liveVariants(p);
     if (F.cond === 'used' && !vs.some((v) => v.used)) return false;
     const s = F.q.trim().toLowerCase();
-    if (s && ![p.part_no, p.name, p.order_name, ...vs.map((v) => v.sku), ...vs.map((v) => v.colour)].some((x) => String(x || '').toLowerCase().includes(s))) return false;
+    if (s && ![...PSEARCH(p), ...vs.map((v) => v.sku), ...vs.map((v) => v.colour)].some((x) => String(x || '').toLowerCase().includes(s))) return false;
     return true;
   }
   const shownVariants = (p) => liveVariants(p).filter((v) => F.cond === 'all' || (F.cond === 'used' ? v.used : !v.used));
@@ -187,7 +198,7 @@ async function pageParts() {
       const neg = vs.some((v) => v.stock < 0);
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
-          <div class="title">${esc(p.part_no)} · ${esc(p.name)}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
+          <div class="title">${esc(p.part_no)} · ${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
           <div class="sub">${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.filter((v) => !v.used).length > 1 ? ' · ' + t('{n} colours', { n: vs.filter((v) => !v.used).length }) : ''}</div>
         </div></div>
         <div class="details" hidden></div></li>`;
@@ -232,9 +243,10 @@ function partDetails(el, p, refresh, formEl, render) {
       <dt>${t('Part ID')}</dt><dd>${esc(p.part_no)}</dd>
       ${p.order_name ? `<dt>${t('Order name')}</dt><dd>${esc(p.order_name)}</dd>` : ''}
       <dt>${t('Category')}</dt><dd>${esc(catPath(p.category_id))}</dd>
-      <dt>${t('Cost price')}</dt><dd>${money(p.cost_pence)}</dd>
+      <dt>${t('Cost price')}</dt><dd>${money(p.cost_pence)}${p.cost_cur ? ` <small class="note">(${t('from {a} at {r}', { a: curMoney(p.cost_orig, p.cost_cur), r: p.cost_rate })})</small>` : ''}</dd>
       <dt>${t('Sell price')}</dt><dd>${money(p.sell_pence)}</dd>
-      ${p.notes ? `<dt>${t('Notes')}</dt><dd>${esc(p.notes)}</dd>` : ''}
+      ${PNOTES(p) ? `<dt>${t('Notes')}</dt><dd>${esc(PNOTES(p))}</dd>` : ''}
+      ${p.name_pt || p.notes_pt ? `<dt>${LANG === 'pt' ? t('In English') : t('In Portuguese')}</dt><dd>${esc(LANG === 'pt' ? p.name : p.name_pt || '')}${(LANG === 'pt' ? p.notes : p.notes_pt) ? `<br><small class="note">${esc(LANG === 'pt' ? p.notes : p.notes_pt)}</small>` : ''}</dd>` : ''}
     </dl>
     <table class="vt"><thead><tr><th>${t('Version')}</th><th>SKU</th><th class="num">${t('Stock')}</th><th class="num">${t('Cost')}</th></tr></thead>
       <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}<br><small class="note">${v.last_counted ? t('Last counted {d}', { d: niceDate(v.last_counted.slice(0, 10)) }) : t('Never counted')}</small></td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td></tr>`).join('')}</tbody></table>
@@ -428,10 +440,20 @@ function openPartForm(formEl, p, done) {
       <label>${t('Name')} *<input name="name" type="text" maxlength="200" value="${esc(p?.name || '')}"></label>
       <label>${t('Order name (the factory\'s name)')}<input name="order_name" type="text" maxlength="200" value="${esc(p?.order_name || '')}"></label>
       <div class="row2">
-        <label>${t('Cost price (£)')}<input name="cost" type="text" inputmode="decimal" placeholder="0.00" value="${penceIn(p?.cost_pence)}"></label>
+        <label>${t('Cost price')} <span class="cur-pick"><select name="cur" aria-label="${esc(t('Currency'))}">${Object.entries(CUR_SIGN).map(([k, v]) => `<option value="${k}" ${(p?.cost_cur || 'GBP') === k ? 'selected' : ''}>${v} ${k}</option>`).join('')}</select></span>
+          <input name="cost" type="text" inputmode="decimal" placeholder="0.00" value="${p?.cost_cur ? penceIn(p.cost_orig) : penceIn(p?.cost_pence)}"></label>
         <label>${t('Sell price (£)')}<input name="sell" type="text" inputmode="decimal" placeholder="0.00" value="${penceIn(p?.sell_pence)}"></label>
       </div>
+      <div class="row2" data-fx ${p?.cost_cur ? '' : 'hidden'}>
+        <label>${t('Rate: £ for 1')} <span data-cur-sign>${CUR_SIGN[p?.cost_cur] || '$'}</span><input name="rate" type="text" inputmode="decimal" value="${p?.cost_rate ?? ''}"></label>
+        <p class="note" data-fx-out style="align-self:end"></p>
+      </div>
       <label>${t('Notes')}<textarea name="notes" rows="2" maxlength="2000">${esc(p?.notes || '')}</textarea></label>
+      <details class="box" ${p?.pt_manual ? 'open' : ''}><summary>${t('In Portuguese (shown when the app is in PT-BR)')}</summary>
+        <label>${t('Name in Portuguese')}<input name="name_pt" type="text" maxlength="200" value="${esc(p?.name_pt || '')}"></label>
+        <label>${t('Notes in Portuguese')}<textarea name="notes_pt" rows="2" maxlength="2000">${esc(p?.notes_pt || '')}</textarea></label>
+        <p class="note">${t('Filled in automatically when you save. If you change it, the app keeps your wording. Clear both boxes to let the app translate again.')}</p>
+      </details>
       <fieldset class="box"><legend>${t('Colours and SKUs')}</legend>
         <p class="note">${isNew ? t('One line per colour, each with its own stock. No colours? Leave the colour blank. SKU fills in by itself if left empty.')
           : t('Each line is counted separately. Used versions are added with "Add used stock".')}</p>
@@ -528,13 +550,47 @@ function openPartForm(formEl, p, done) {
   f.elements.photo_files.addEventListener('change', () => onPhotos(f.elements.photo_files));
   f.elements.photo_cam.addEventListener('change', () => onPhotos(f.elements.photo_cam));
 
+  // cost in $ or €: shown converted to £ with the rate (today's rate filled in, or type your own)
+  const fxRow = f.querySelector('[data-fx]'), fxOut = f.querySelector('[data-fx-out]');
+  function costFx() {
+    const cur = f.elements.cur.value;
+    const amount = toPence(f.elements.cost.value);
+    if (cur === 'GBP' || amount === undefined) return { cur: 'GBP', pence: amount, orig: null, rate: null };
+    if (amount === null) return { cur: 'GBP', pence: null, orig: null, rate: null };
+    const rate = Number(String(f.elements.rate.value).replace(',', '.'));
+    if (!(rate > 0 && rate < 100)) return { cur, pence: amount, error: t('Type the exchange rate (£ for 1 {c})', { c: CUR_SIGN[cur] }) };
+    return { cur, orig: amount, rate, pence: Math.round(amount * rate) };
+  }
+  const showFx = () => {
+    const fx = costFx();
+    fxOut.textContent = fx.cur !== 'GBP' && !fx.error && fx.pence !== undefined ? `= ${money(fx.pence)}${RATES && RATES.date && Number(f.elements.rate.value) === RATES[fx.cur] ? ' · ' + t('rate of {d}', { d: niceDate(RATES.date) }) : ''}` : '';
+  };
+  f.elements.cur.onchange = async () => {
+    const cur = f.elements.cur.value;
+    fxRow.hidden = cur === 'GBP';
+    f.querySelector('[data-cur-sign]').textContent = CUR_SIGN[cur];
+    if (cur !== 'GBP') {
+      f.elements.rate.value = '';
+      try { const r = await getRates(); f.elements.rate.value = r[cur]; } catch (e) { toast(e.message); }
+    }
+    showFx();
+  };
+  f.elements.rate.oninput = showFx;
+  f.elements.cost.addEventListener('input', showFx);
+  showFx();
   f.onsubmit = async (ev) => {
     ev.preventDefault();
-    const cost = toPence(f.elements.cost.value), sell = toPence(f.elements.sell.value);
+    const fx = costFx();
+    const cost = fx.pence, sell = toPence(f.elements.sell.value);
     if (cost === undefined) return toast(t('Cost price looks wrong'));
+    if (fx.error) return toast(fx.error);
     if (sell === undefined) return toast(t('Sell price looks wrong'));
+    const namePt = f.elements.name_pt.value.trim(), notesPt = f.elements.notes_pt.value.trim();
+    const ptTouched = namePt !== (p?.name_pt || '') || notesPt !== (p?.notes_pt || '');
     const body = { part_no: f.elements.part_no.value.trim(), name: f.elements.name.value, order_name: f.elements.order_name.value,
-      category_id: f.elements.category_id.value, cost_pence: cost, sell_pence: sell, notes: f.elements.notes.value };
+      category_id: f.elements.category_id.value, cost_pence: cost, sell_pence: sell, notes: f.elements.notes.value,
+      cost_cur: fx.cur, cost_orig: fx.orig, cost_rate: fx.rate,
+      ...(ptTouched ? { name_pt: namePt, notes_pt: notesPt, pt_manual: !!(namePt || notesPt) } : {}) };
     const rows = [...f.querySelectorAll('.vrow')].map((r) => ({ id: r.dataset.vid, used: r.dataset.used === '1',
       colour: r.querySelector('[name=v_colour]').value.trim(), sku: r.querySelector('[name=v_sku]').value.trim(),
       qty: r.querySelector('[name=v_qty]')?.value, cost: r.querySelector('[name=v_cost]')?.value }));
@@ -602,6 +658,7 @@ const IMPORT_COLS = {
   order_name: ['order name', 'factory name', 'supplier name'], colour: ['colour', 'color', 'cor'],
   qty: ['quantity', 'qty', 'stock', 'quantidade'], cost: ['cost', 'cost price', 'custo'], sell: ['sell', 'sell price', 'price', 'venda'], sku: ['sku'],
   notes: ['notes', 'note', 'notas', 'comments'],
+  cur: ['currency', 'cur', 'moeda'], rate: ['rate', 'exchange rate', 'taxa'],
 };
 function categoryForId(no) {
   const n = Number(no);
@@ -709,8 +766,19 @@ function buildImport(input, chosenId, overrides = {}) {
       const qtyTxt = get(r, 'qty');
       const qty = qtyTxt === '' ? 0 : Number(qtyTxt);
       if (!Number.isInteger(qty) || qty < 0) return fail(t('quantity "{x}" is not a whole number', { x: qtyTxt }));
-      const cost = toPence(get(r, 'cost')), sell = toPence(get(r, 'sell'));
+      let cost = toPence(get(r, 'cost'));
+      const sell = toPence(get(r, 'sell'));
       if (cost === undefined) return fail(t('cost "{x}" looks wrong', { x: get(r, 'cost') }));
+      // Currency column ($ / USD / € / EUR): the cost is converted to £ with the Rate column, or today's rate
+      const curTxt = get(r, 'cur').toUpperCase().replace('$', 'USD').replace('€', 'EUR').replace('£', 'GBP').replace(/^US.*/, 'USD');
+      let fx = null;
+      if (curTxt && curTxt !== 'GBP' && cost !== null) {
+        if (!['USD', 'EUR'].includes(curTxt)) return fail(t('currency "{x}" is not £, $ or €', { x: get(r, 'cur') }));
+        const rate = get(r, 'rate') ? Number(get(r, 'rate').replace(',', '.')) : RATES && RATES[curTxt];
+        if (!(rate > 0 && rate < 100)) return fail(t('no exchange rate for {c}: add a Rate column, or try again when online', { c: curTxt }));
+        fx = { cost_cur: curTxt, cost_orig: cost, cost_rate: rate };
+        cost = Math.round(cost * rate);
+      }
       if (sell === undefined) return fail(t('sell price "{x}" looks wrong', { x: get(r, 'sell') }));
       // rows with an ID group by ID; rows without one group by name (same name, different colours = one part)
       const secKey = section ? (section.cat ? section.cat.id : 'new:' + section.sub.key) : 'tab:' + (chosen ? chosen.id : '');
@@ -718,7 +786,7 @@ function buildImport(input, chosenId, overrides = {}) {
       let g = groups.get(key);
       if (!g) {
         if (!name) return fail(t('missing name'));
-        g = { key, part_no: no, name, order_name: get(r, 'order_name'), notes: get(r, 'notes'), cost_pence: cost, sell_pence: sell, rows: [], lines: [], tab, si, chosen,
+        g = { key, part_no: no, name, order_name: get(r, 'order_name'), notes: get(r, 'notes'), cost_pence: cost, ...(fx || {}), sell_pence: sell, rows: [], lines: [], tab, si, chosen,
           section: section ? section.cat || null : null, newSub: section && section.sub ? section.sub : null };
         groups.set(key, g);
       }
@@ -754,7 +822,8 @@ function buildImport(input, chosenId, overrides = {}) {
     const f = [];
     const add = (key, label, from, to, show = (x) => x) => f.push({ key, label, from, to, text: `${t(label)}: ${show(from) || '–'} → ${show(to) || '–'}` });
     if (g.part_no && normName(p.name) !== normName(g.name)) add('name', 'Name', p.name, g.name);
-    if (g.cost_pence !== null && g.cost_pence !== p.cost_pence) add('cost_pence', 'Cost price', p.cost_pence, g.cost_pence, (x) => (x === null || x === undefined ? '' : money(x)));
+    const sameFx = g.cost_cur && g.cost_cur === p.cost_cur && g.cost_orig === p.cost_orig; // same $ / € price: a new day's rate is not a change
+    if (g.cost_pence !== null && g.cost_pence !== p.cost_pence && !sameFx) add('cost_pence', 'Cost price', p.cost_pence, g.cost_pence, (x) => (x === null || x === undefined ? '' : money(x)));
     if (g.sell_pence !== null && g.sell_pence !== p.sell_pence) add('sell_pence', 'Sell price', p.sell_pence, g.sell_pence, (x) => (x === null || x === undefined ? '' : money(x)));
     if (g.order_name && g.order_name !== (p.order_name || '')) add('order_name', 'Order name', p.order_name, g.order_name);
     if (g.notes && g.notes !== (p.notes || '')) add('notes', 'Notes', p.notes, g.notes);
@@ -902,12 +971,13 @@ function badDownload(res) {
   fileDownload(XLSX.write(sheets), `skipped-rows-${todayIso()}.xlsx`);
 }
 const asPart = (g) => ({ part_no: g.part_no, name: g.name, order_name: g.order_name, notes: g.notes, category_id: g.category_id, cost_pence: g.cost_pence, sell_pence: g.sell_pence,
+  ...(g.cost_cur ? { cost_cur: g.cost_cur, cost_orig: g.cost_orig, cost_rate: g.cost_rate } : {}),
   variants: g.rows.map((v) => ({ colour: v.colour, sku: v.sku, opening_qty: v.opening_qty })) });
 
 function importPanel(formEl, done) {
   formEl.innerHTML = `<div class="panel"><h2>📥 ${t('Import from Excel')}</h2>
     <ol class="note steps">
-      <li>${t('The column names: ID, Name, Quantity, Cost, Sell, Colour (Order name, SKU and Notes are optional). Title rows above them are fine.')}</li>
+      <li>${t('The column names: ID, Name, Quantity, Cost, Sell, Colour (Order name, SKU and Notes are optional; Currency $ or € and Rate too, for costs not in £). Title rows above them are fine.')}</li>
       <li>${t('A part with several colours: one row per colour, same ID (or same name if it has no ID yet).')}</li>
       <li>${t('Whole workbook (best): each tab is a main category, matched by the tab name. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories. Google Sheets: File → Download → Microsoft Excel (.xlsx). Excel: just save it.')}</li>
       <li>${t('One tab only: save it as CSV (Excel: File → Save a copy → "CSV UTF-8". Google Sheets: File → Download → .csv) and choose its category below.')}</li>
@@ -935,6 +1005,7 @@ function importPanel(formEl, done) {
     let res;
     try {
       await loadCats(); await loadParts();
+      await getRates().catch(() => null); // for a Currency column
       if (/\.xlsx$/i.test(file.name)) {
         let sheets;
         try { sheets = await XLSX.read(await file.arrayBuffer()); } catch { throw new Error(t('That Excel file could not be read. Save it again as .xlsx and try once more.')); }
@@ -1154,6 +1225,7 @@ function importCheck(res, done, out) {
       const p = u.p, body = { part_no: p.part_no, name: p.name, order_name: p.order_name, category_id: p.category_id, cost_pence: p.cost_pence, sell_pence: p.sell_pence, notes: p.notes };
       for (const f of u.fields) if (f.key !== 'colours' && f.key !== 'category_id') body[f.key] = f.to;
       if (u.fields.some((f) => f.key === 'category_id')) body.category_id = u.g.newSub ? u.g.newSub.id : u.g.section.id;
+      if (u.fields.some((f) => f.key === 'cost_pence') && u.g.cost_cur) Object.assign(body, { cost_cur: u.g.cost_cur, cost_orig: u.g.cost_orig, cost_rate: u.g.cost_rate });
       try {
         if (!body.category_id) throw new Error(t('its sub-category could not be made'));
         if (u.fields.some((f) => f.key !== 'colours')) await api(`parts/${p.id}`, { method: 'PUT', body });
@@ -1191,6 +1263,7 @@ function importCheck(res, done, out) {
     const b2 = out.querySelector('[data-act=bad-csv2]');
     if (b2) b2.onclick = () => badDownload(res);
     await done();
+    if (ok || updated) translateMissing(true);
   });
 }
 
@@ -1221,7 +1294,7 @@ function allVersions() {
   const out = [];
   for (const p of PARTS) {
     if (p.deleted) continue;
-    for (const v of liveVariants(p)) out.push({ ...v, part: p, label: `${p.part_no} · ${p.name}${v.colour || v.used ? ' – ' + versionName(v) : ''}` });
+    for (const v of liveVariants(p)) out.push({ ...v, part: p, label: `${p.part_no} · ${PN(p)}${v.colour || v.used ? ' – ' + versionName(v) : ''}` });
   }
   return out;
 }
@@ -1236,7 +1309,7 @@ function wirePicker(root, onPick, opts = {}) {
   function show() {
     const s = input.value.trim().toLowerCase();
     if (!s) { list.hidden = true; list.innerHTML = ''; return; }
-    const hits = all.filter((v) => [v.part.part_no, v.part.name, v.part.order_name, v.sku, v.colour].some((x) => String(x || '').toLowerCase().includes(s))).slice(0, 12);
+    const hits = all.filter((v) => [...PSEARCH(v.part), v.sku, v.colour].some((x) => String(x || '').toLowerCase().includes(s))).slice(0, 12);
     list.innerHTML = hits.length ? hits.map((v) => `<li><button type="button" data-vid="${v.id}">${esc(v.label)} <small>${esc(v.sku)} · ${t('{n} in stock', { n: v.stock })}</small></button></li>`).join('')
       : `<li class="note">${t('No parts match.')}</li>`;
     list.hidden = false;
@@ -1256,7 +1329,7 @@ const todayIso = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europ
 const niceDate = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString(LOCALE(), { day: 'numeric', month: 'short', year: 'numeric' });
 const ordNo = (n) => 'ORD-' + String(n).padStart(4, '0');
 const sendNo = (n) => 'SEND-' + String(n).padStart(4, '0');
-const lineName = (l) => `${l.part_no} · ${l.name}${l.colour || l.used ? ' – ' + versionName(l) : ''}`;
+const lineName = (l) => `${l.part_no} · ${PN(l)}${l.colour || l.used ? ' – ' + versionName(l) : ''}`;
 
 // ===================== ORDERS =====================
 const ORDER_STATUS = { open: ['Ordered', 'amber'], part: ['Part received', 'amber'], received: ['Received', 'ok'], closed: ['Closed', 'grey'], archived: ['Archived', 'grey'] };
@@ -1413,7 +1486,7 @@ function printOrder(o) {
     .n{text-align:right}h1{font-size:20px}</style></head><body>
     <h1>${ordNo(o.order_no)} · ${esc(niceDate(o.ordered_on))}</h1>${o.note ? `<p>${esc(o.note)}</p>` : ''}
     <table><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Order name')}</th><th>${t('Colour')}</th><th>SKU</th><th class="n">${t('Ordered')}</th><th class="n">${t('Received')}</th><th>${t('Arrived')}</th></tr></thead>
-    <tbody>${o.lines.map((l) => `<tr><td>${esc(l.part_no)}</td><td>${esc(l.name)}</td><td>${esc(l.order_name || '')}</td><td>${esc(versionName(l))}</td><td>${esc(l.sku)}</td>
+    <tbody>${o.lines.map((l) => `<tr><td>${esc(l.part_no)}</td><td>${esc(PN(l))}</td><td>${esc(l.order_name || '')}</td><td>${esc(versionName(l))}</td><td>${esc(l.sku)}</td>
       <td class="n">${l.qty}</td><td class="n">${l.received}</td><td style="width:80px"></td></tr>`).join('')}</tbody></table>
     <script>print()<\/script></body></html>`);
   w.document.close();
@@ -1802,7 +1875,7 @@ async function countScreen(id) {
     checkEl.innerHTML = `<div class="panel check-panel"><h2>${t('To check: {n}', { n: pend.length })}</h2>
       <p class="note">${t('Stock is not changed until you press Apply. Apply changes stock by the difference, so anything sent or received since is still right.')}</p>
       ${pend.map((l) => { const d = l.counted - l.stock_at_confirm; return `<div class="chk-row${isBig(l.stock_at_confirm, l.counted) ? ' big' : ''}" data-l="${l.id}">
-        <div><b>${isBig(l.stock_at_confirm, l.counted) ? '⚠ ' : ''}${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}</b> <small class="note">${esc(l.sku)}</small><br>
+        <div><b>${isBig(l.stock_at_confirm, l.counted) ? '⚠ ' : ''}${esc(l.part_no)} · ${esc(PN(l))}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}</b> <small class="note">${esc(l.sku)}</small><br>
           ${t('Stock {s}, counted {c}', { s: l.stock_at_confirm, c: l.counted })} · <b class="neg">${d > 0 ? '+' + d : d}</b></div>
         <div class="actions"><button type="button" class="ybox small" data-chk="apply">${t('Apply')}</button>
           <button type="button" class="btn-plain" data-chk="recount">${t('Recount')}</button><button type="button" class="btn-plain" data-chk="keep">${t('Keep stock')}</button></div>
@@ -1836,14 +1909,14 @@ async function countScreen(id) {
   });
   function row(l) {
     const d = l.counted === null ? '' : l.counted - base(l);
-    return `<tr data-id="${l.id}" class="${l.counted !== null && isBig(base(l), l.counted) ? 'big' : ''}"><td>${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
+    return `<tr data-id="${l.id}" class="${l.counted !== null && isBig(base(l), l.counted) ? 'big' : ''}"><td>${esc(l.part_no)} · ${esc(PN(l))}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
       <td class="num exp">${base(l)}</td>
       <td class="num">${open ? `<input type="number" inputmode="numeric" min="0" step="1" value="${l.counted ?? ''}" data-line="${l.id}" aria-label="${esc(t('Counted'))}">` : (l.counted ?? '–')}</td>
       <td class="num diff ${d !== '' && d !== 0 ? 'neg' : ''}">${diffText(base(l), l.counted)}${checkTag(l)}</td></tr>`;
   }
   function draw() {
     const s = q.trim().toLowerCase();
-    const rows = c.lines.filter((l) => (!onlyLeft || l.counted === null) && (!s || [l.part_no, l.name, l.sku, l.colour].some((x) => String(x || '').toLowerCase().includes(s))));
+    const rows = c.lines.filter((l) => (!onlyLeft || l.counted === null) && (!s || [l.part_no, l.name, PT_BY_NO.get(l.part_no), l.sku, l.colour].some((x) => String(x || '').toLowerCase().includes(s))));
     tbody.innerHTML = rows.map(row).join('') || `<tr><td colspan="4" class="note">${t('No parts match.')}</td></tr>`;
     app.querySelector('.count-t').classList.toggle('hide-exp', !showExp);
     summary();
@@ -1908,7 +1981,7 @@ async function countScreen(id) {
         confirmEl.innerHTML = `<div class="panel"><h2>${t('{n} lines not counted yet', { n: notYet.length })}</h2>
           <p>${t('Type a number for any you can count now. Leave blank to skip: skipped lines keep their stock and their last counted date.')}</p>
           <table class="vt count-t"><thead><tr><th>${t('Part')}</th><th class="num exp">${t('Expected')}</th><th class="num">${t('Counted')}</th></tr></thead><tbody>
-          ${notYet.map((l) => `<tr><td>${esc(l.part_no)} · ${esc(l.name)}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
+          ${notYet.map((l) => `<tr><td>${esc(l.part_no)} · ${esc(PN(l))}${l.colour || l.used ? ' – ' + esc(versionName(l)) : ''}<br><small class="note">${esc(l.sku)}</small></td>
             <td class="num exp">${showExp ? l.expected : ''}</td><td class="num"><input type="number" inputmode="numeric" min="0" step="1" data-left="${l.id}" aria-label="${esc(t('Counted'))}"></td></tr>`).join('')}</tbody></table>
           <div class="actions"><button type="button" class="ybox small" data-act="save-left">${t('Save and continue')}</button>
             <button type="button" class="btn-plain" data-act="skip-left">${t('Skip them, continue')}</button><button type="button" class="btn-plain" data-act="close-c">${t('Back')}</button></div></div>`;
@@ -1923,7 +1996,7 @@ async function countScreen(id) {
         <p>${t('{n} lines counted, {d} with a difference.', { n: done.length, d: diffs.length })}</p>
         ${diffs.some((l) => isBig(l.expected, l.counted)) ? `<p class="neg">⚠ ${t('Big differences (10+ units or 20%+) are listed first. Worth a second look before you confirm.')}</p>` : ''}
         ${left ? `<p class="check bad">${t('{n} lines not counted. Their stock stays as it is.', { n: left })}</p>` : ''}
-        ${diffs.length ? `<table class="vt"><tbody>${diffs.map((l) => `<tr class="${isBig(l.expected, l.counted) ? 'big' : ''}"><td>${isBig(l.expected, l.counted) ? '⚠ ' : ''}${esc(l.sku)} ${esc(l.name)}</td><td class="num">${l.expected} → ${l.counted}</td><td class="num neg">${l.counted - l.expected > 0 ? '+' : ''}${l.counted - l.expected}</td></tr>`).join('')}</tbody></table>` : ''}
+        ${diffs.length ? `<table class="vt"><tbody>${diffs.map((l) => `<tr class="${isBig(l.expected, l.counted) ? 'big' : ''}"><td>${isBig(l.expected, l.counted) ? '⚠ ' : ''}${esc(l.sku)} ${esc(PN(l))}</td><td class="num">${l.expected} → ${l.counted}</td><td class="num neg">${l.counted - l.expected > 0 ? '+' : ''}${l.counted - l.expected}</td></tr>`).join('')}</tbody></table>` : ''}
         <p class="note">${t('Matching lines are confirmed now. Differences go to a "To check" list, where you apply them one by one (or all at once).')}</p>
         <div data-moved></div>
         <div class="actions"><button type="button" class="ybox small" data-act="do-confirm">${t('Confirm count')}</button><button type="button" class="btn-plain" data-act="close-c">${t('Back')}</button></div></div>`;
@@ -1956,7 +2029,7 @@ function printCountSheet(c, withExpected) {
     .n{text-align:right}.box{width:90px}h1{font-size:18px;margin:0 0 4px}p{margin:0 0 10px}tr{page-break-inside:avoid}</style></head><body>
     <h1>${t('Count sheet')} ${countNo(c.count_no)}</h1><p>${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${esc(niceDateTime(c.started_at))}</p>
     <table><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Colour')}</th><th>SKU</th>${withExpected ? `<th class="n">${t('Expected')}</th>` : ''}<th class="box">${t('Counted')}</th></tr></thead>
-    <tbody>${c.lines.map((l) => `<tr><td>${esc(l.part_no)}</td><td>${esc(l.name)}</td><td>${esc(versionName(l))}</td><td>${esc(l.sku)}</td>${withExpected ? `<td class="n">${l.expected}</td>` : ''}<td></td></tr>`).join('')}</tbody></table>
+    <tbody>${c.lines.map((l) => `<tr><td>${esc(l.part_no)}</td><td>${esc(PN(l))}</td><td>${esc(versionName(l))}</td><td>${esc(l.sku)}</td>${withExpected ? `<td class="n">${l.expected}</td>` : ''}<td></td></tr>`).join('')}</tbody></table>
     <script>print()<\/script></body></html>`);
   w.document.close();
 }
@@ -2145,7 +2218,7 @@ async function pageReports(tab) {
       for (const c of cats) {
         const cl = mine.filter((l) => l.cat === c);
         if (c !== m.id) { const cr = ['  › ' + catById(c).name, '', '', String(cl.reduce((a, l) => a + l.q, 0)), money(cl.reduce((a, l) => a + l.val, 0))]; cr._cls = 'rep-cat'; rows.push(cr); }
-        if (R.showParts) for (const l of cl) rows.push([`      ${l.p.part_no} · ${l.p.name}${l.v.colour || l.v.used ? ' – ' + versionName(l.v) : ''}`, l.v.sku, money(costOf(l.p, l.v)), String(l.q), money(l.val)]);
+        if (R.showParts) for (const l of cl) rows.push([`      ${l.p.part_no} · ${PN(l.p)}${l.v.colour || l.v.used ? ' – ' + versionName(l.v) : ''}`, l.v.sku, money(costOf(l.p, l.v)), String(l.q), money(l.val)]);
       }
     }
     return { title: t('Stock on hand'), sub: [t('Now ({d})', { d: niceDateTime(new Date().toISOString()) }), filterText()].filter(Boolean).join(' · '), file: `stock-on-hand-${ymd(new Date())}`,
@@ -2160,7 +2233,7 @@ async function pageReports(tab) {
       for (const l of o.lines) {
         if (l.received === l.qty) continue;
         to += l.qty; tr += l.received;
-        rows.push([ordNo(o.order_no), niceDate(o.ordered_on), `${l.part_no} · ${l.name}${l.colour || l.used ? ' – ' + versionName(l) : ''}`, l.sku, String(l.qty), String(l.received), qtyCell(l.received - l.qty), t(ORDER_STATUS[o.status][0])]);
+        rows.push([ordNo(o.order_no), niceDate(o.ordered_on), `${lineName(l)}`, l.sku, String(l.qty), String(l.received), qtyCell(l.received - l.qty), t(ORDER_STATUS[o.status][0])]);
       }
     }
     return { title: t('Order differences'), sub: t('Lines where what arrived is different from what was ordered'), file: `order-differences-${ymd(new Date())}`,
@@ -2261,7 +2334,7 @@ function tabsHtml(base, items, current) {
 }
 async function pageSettings(tab) {
   const tabs = isViewer() ? [['account', t('My account')], ['log', t('Change log')]]
-    : [['shops', t('Shops')], ['logins', t('Logins')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
+    : [['shops', t('Shops')], ['logins', t('Logins')], ['pt', t('Portuguese names')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
   const cur = tabs.some(([k]) => k === tab) ? tab : tabs[0][0];
   app.innerHTML = `<h1>${t('Settings')}</h1>${tabsHtml('settings', tabs, cur)}<div id="set-body"></div>`;
   const el = document.getElementById('set-body');
@@ -2269,6 +2342,7 @@ async function pageSettings(tab) {
   if (cur === 'backups') return backupSettings(el);
   if (cur === 'log') return changeLog(el);
   if (cur === 'logins') return loginSettings(el);
+  if (cur === 'pt') return ptSettings(el);
   return shopSettings(el);
 }
 
@@ -2302,6 +2376,42 @@ function shopPageSettings(el) {
     <p><a href="#/settings/logins">${t('Go to Logins')}</a></p>`;
   box.querySelector('[data-act=copy]').onclick = async () => {
     try { await navigator.clipboard.writeText(link); toast(t('Link copied')); } catch (e) { box.querySelector('[data-link]').select(); }
+  };
+}
+
+// Portuguese part names: translate what is missing, a batch at a time (Cloudflare's free daily allowance)
+let TRANSLATING = false;
+async function translateMissing(quiet, onStep) {
+  if (TRANSLATING) return null;
+  TRANSLATING = true;
+  let r = { left: 0, done: 0 }, total = 0;
+  try {
+    for (;;) {
+      r = await api('translate', { method: 'POST', body: {} });
+      total += r.done;
+      if (onStep) onStep(r, total);
+      if (r.error || !r.left || !r.done) break;
+    }
+    if (r.error) toast(t(r.error)); else if (!quiet || total) toast(t('{n} parts translated into Portuguese', { n: total }));
+    await loadParts();
+  } catch (e) { if (!quiet) toast(e.message); }
+  finally { TRANSLATING = false; }
+  return r;
+}
+async function ptSettings(el) {
+  el.innerHTML = `<p class="note">${t('Loading…')}</p>`;
+  let st;
+  try { st = await api('translate'); } catch (e) { el.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  el.innerHTML = `<div class="panel"><h2>${t('Portuguese part names')}</h2>
+    <p class="note">${t('Part names and notes are translated into Portuguese automatically when you save or import, using Cloudflare\'s free translation (a daily allowance). In PT-BR the app shows them, and search finds parts in either language. Fix any translation in the part\'s Edit form: your wording is kept.')}</p>
+    <p class="check" data-left>${st.left ? t('{n} parts still need a Portuguese name', { n: st.left }) : t('All parts have a Portuguese name.')}</p>
+    ${st.left ? `<div class="actions"><button type="button" class="ybox small" data-act="go">${t('Translate now')}</button></div>` : ''}</div>`;
+  const b = el.querySelector('[data-act=go]');
+  if (b) b.onclick = async () => {
+    b.disabled = true;
+    const leftEl = el.querySelector('[data-left]');
+    await translateMissing(false, (r, total) => { leftEl.textContent = t('{n} translated, {m} to go…', { n: total, m: r.left }); });
+    ptSettings(el);
   };
 }
 
@@ -2542,6 +2652,7 @@ async function boot() {
   ME = st.user;
   document.body.classList.remove('signed-out');
   document.body.classList.toggle('viewer', isViewer());
+  if (LANG === 'pt') await loadParts().catch(() => {}); // Portuguese part names for every page
   route();
 }
 
@@ -2589,7 +2700,7 @@ langBtn.addEventListener('click', () => {
   LANG = LANG === 'pt' ? 'en' : 'pt';
   saveSetting('stock-lang', LANG === 'pt' ? 'pt' : '');
   showLang();
-  if (ME) route(); else boot();
+  if (ME && LANG === 'pt') loadParts().catch(() => {}).then(route); else if (ME) route(); else boot();
 });
 showLang();
 

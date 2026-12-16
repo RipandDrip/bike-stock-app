@@ -33,7 +33,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '6';
+const SCHEMA_VERSION = '7';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -93,6 +93,11 @@ async function ensureSchema(db) {
   ]);
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
+  // Version 7: Portuguese name / notes per part (filled in by Workers AI unless typed by hand: pt_manual = 1; pt_src = the English
+  // text that was translated, so a changed name gets translated again), and costs typed in $ or € (cost_cur, cost_orig in cents, cost_rate = £ per unit)
+  for (const c of ['name_pt TEXT', 'notes_pt TEXT', 'pt_manual INTEGER NOT NULL DEFAULT 0', 'pt_src TEXT', 'cost_cur TEXT', 'cost_orig INTEGER', 'cost_rate REAL']) {
+    try { await db.prepare(`ALTER TABLE parts ADD COLUMN ${c}`).run(); } catch (e) { /* already there */ }
+  }
   // Version 6: more logins – shop staff (role 'shop', one shop each) and view-only (role 'viewer'), signing in with a username.
   // Shop PINs are gone: shop sign-ins now belong to a shop login.
   for (const [t, c] of [['users', 'username TEXT'], ['users', 'shop_ix INTEGER'], ['shop_sessions', 'user_id TEXT']]) {
@@ -575,6 +580,87 @@ function cleanPart(body) {
     notes: text(body.notes, 'Notes', 2000),
   };
 }
+// Portuguese text and foreign-currency cost: only changed when the request sends them (an Excel re-upload doesn't)
+const CURRENCIES = ['GBP', 'USD', 'EUR'];
+function partExtras(body, before, p) {
+  const x = {};
+  if (body.name_pt !== undefined || body.notes_pt !== undefined) {
+    x.name_pt = text(body.name_pt, 'Portuguese name', 200) || null;
+    x.notes_pt = text(body.notes_pt, 'Portuguese notes', 2000) || null;
+    x.pt_manual = body.pt_manual && (x.name_pt || x.notes_pt) ? 1 : 0;
+  }
+  if (body.cost_cur !== undefined && body.cost_cur !== null && body.cost_cur !== 'GBP') {
+    if (!CURRENCIES.includes(body.cost_cur)) throw new HttpError(400, 'Unknown currency');
+    x.cost_cur = body.cost_cur;
+    x.cost_orig = pence(body.cost_orig, 'Cost in ' + body.cost_cur);
+    const r = Number(body.cost_rate);
+    if (!(r > 0 && r < 100)) throw new HttpError(400, 'Exchange rate looks wrong');
+    x.cost_rate = Math.round(r * 1e6) / 1e6;
+    if (x.cost_orig === null) { x.cost_cur = null; x.cost_rate = null; }
+  } else if (body.cost_cur === 'GBP' || (before && p.cost_pence !== before.cost_pence)) {
+    x.cost_cur = null; x.cost_orig = null; x.cost_rate = null;
+  }
+  return x;
+}
+const setExtras = (db, id, x) => {
+  const keys = Object.keys(x);
+  return keys.length ? db.prepare(`UPDATE parts SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).bind(...keys.map((k) => x[k]), id) : null;
+};
+
+// ---------- Portuguese translation (Workers AI, model m2m100: free daily allowance of 10,000 "neurons") ----------
+const PT_MODEL = '@cf/meta/m2m100-1.2b';
+const ptSource = "name || char(10) || COALESCE(notes, '')";
+async function toPt(env, txt) {
+  if (!txt) return null;
+  if (!env.AI) { if (env.FAKE_AI) return 'PT ' + txt; throw new HttpError(503, 'Translation is not available'); } // FAKE_AI: local testing only
+  const r = await env.AI.run(PT_MODEL, { text: txt, source_lang: 'en', target_lang: 'pt' });
+  const out = r && r.translated_text;
+  if (!out) throw new HttpError(502, 'Translation failed');
+  return String(out).trim().slice(0, 2000);
+}
+async function translatePart(env, db, id) {
+  const p = await db.prepare(`SELECT id, name, notes, pt_manual, pt_src, ${ptSource} AS src FROM parts WHERE id = ?`).bind(id).first();
+  if (!p || p.pt_manual || p.pt_src === p.src) return; // nothing new to translate
+  const [n, nt] = await Promise.all([toPt(env, p.name), toPt(env, p.notes)]);
+  await db.prepare(`UPDATE parts SET name_pt = ?, notes_pt = ?, pt_src = ? WHERE id = ? AND pt_manual = 0 AND ${ptSource} = ?`).bind(n, nt, p.src, id, p.src).run();
+}
+const PT_TODO = `deleted < 2 AND pt_manual = 0 AND (pt_src IS NULL OR pt_src != ${ptSource})`;
+// POST /api/translate  – translates up to 15 parts that have no (or an out-of-date) Portuguese name; call again until left = 0
+async function handleTranslate(request, db, env) {
+  if (request.method === 'GET') return json({ left: (await db.prepare(`SELECT COUNT(*) AS n FROM parts WHERE ${PT_TODO}`).first()).n });
+  if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+  const { results } = await db.prepare(`SELECT id FROM parts WHERE ${PT_TODO} ORDER BY CAST(part_no AS INTEGER) LIMIT 15`).all();
+  let done = 0, error = null;
+  for (const r of results) {
+    try { await translatePart(env, db, r.id); done++; } catch (e) {
+      error = /limit|quota|neuron|429|capacity/i.test(String(e.message)) ? "Today's free translations are used up. Try again tomorrow." : e instanceof HttpError ? e.message : 'Translation failed';
+      console.error('translate', e);
+      break;
+    }
+  }
+  const left = (await db.prepare(`SELECT COUNT(*) AS n FROM parts WHERE ${PT_TODO}`).first()).n;
+  return json({ done, left, error });
+}
+
+// ---------- Exchange rates (Frankfurter: free European Central Bank rates, no sign-up) ----------
+// GET /api/rates → { date, USD, EUR } = £ for one dollar / one euro. Kept for 6 hours.
+async function handleRates(db) {
+  const cached = await getMetaJson(db, 'rates', null);
+  if (cached && Date.now() - cached.at < 6 * 36e5) return json(cached);
+  try {
+    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=GBP&symbols=USD,EUR', { headers: { accept: 'application/json' } });
+    if (!res.ok) throw new Error('rates ' + res.status);
+    const d = await res.json();
+    const out = { at: Date.now(), date: d.date, USD: Math.round(1e6 / d.rates.USD) / 1e6, EUR: Math.round(1e6 / d.rates.EUR) / 1e6 };
+    await setMetaStmt(db, 'rates', out).run();
+    return json(out);
+  } catch (e) {
+    console.error('rates', e);
+    if (cached) return json({ ...cached, stale: true });
+    throw new HttpError(503, 'Could not get today\'s exchange rate. Type the rate yourself.');
+  }
+}
+
 async function nextFreeId(db, cat) {
   if (cat.range_from === null) return null;
   const { results } = await db.prepare('SELECT CAST(part_no AS INTEGER) AS n FROM parts WHERE CAST(part_no AS INTEGER) BETWEEN ? AND ?')
@@ -611,7 +697,7 @@ async function listParts(db) {
   return p.results.map((r) => ({ ...r, variants: byPart[r.id] || [], photo_id: photo[r.id]?.photo_id || null, photo_count: photo[r.id]?.n || 0 }));
 }
 
-async function handleParts(request, db, parts, who, url) {
+async function handleParts(request, db, parts, who, url, env, ctx) {
   const now = new Date().toISOString();
   if (parts.length === 1 && request.method === 'GET') return json(await listParts(db));
   if (parts[1] === 'next-id' && request.method === 'GET') {
@@ -648,8 +734,12 @@ async function handleParts(request, db, parts, who, url) {
       if (qty) stmts.push(moveStmt(db, { variant_id: vid, type: 'opening', qty, cost_pence: p.cost_pence }, who, now));
       made.push({ colour, sku, opening_qty: qty });
     }
-    stmts.push(logStmt(db, who, 'parts', id, 'add', { ...p, variants: made }));
+    const ex = partExtras(body, null, p);
+    const exStmt = setExtras(db, id, ex);
+    if (exStmt) stmts.push(exStmt);
+    stmts.push(logStmt(db, who, 'parts', id, 'add', { ...p, ...ex, variants: made }));
     await db.batch(stmts);
+    if (!ex.pt_manual && env) ctx.waitUntil(translatePart(env, db, id).catch((e) => console.error('translate', e)));
     return json({ ok: true, id }, 201);
   }
 
@@ -658,14 +748,20 @@ async function handleParts(request, db, parts, who, url) {
   if (!before || before.deleted === 2) throw new HttpError(404, 'Part not found');
 
   if (parts.length === 2 && request.method === 'PUT') {
-    const p = cleanPart(await request.json());
+    const body = await request.json();
+    const p = cleanPart(body);
     await categoryCheck(db, p.category_id);
     await partNoFree(db, p.part_no, id);
+    const ex = partExtras(body, before, p);
+    const exStmt = setExtras(db, id, ex);
     await db.batch([
       db.prepare(`UPDATE parts SET part_no = ?, name = ?, order_name = ?, category_id = ?, cost_pence = ?, sell_pence = ?, notes = ?, updated_at = ? WHERE id = ?`)
         .bind(p.part_no, p.name, p.order_name, p.category_id, p.cost_pence, p.sell_pence, p.notes, now, id),
-      logStmt(db, who, 'parts', id, 'edit', changes(before, p)),
+      ...(exStmt ? [exStmt] : []),
+      logStmt(db, who, 'parts', id, 'edit', changes(before, { ...p, ...ex })),
     ]);
+    const manual = ex.pt_manual ?? before.pt_manual;
+    if (!manual && env) ctx.waitUntil(translatePart(env, db, id).catch((e) => console.error('translate', e)));
     return json({ ok: true });
   }
   if (parts.length === 3 && request.method === 'POST' && parts[2] === 'delete') {
@@ -1418,7 +1514,7 @@ async function currentShop(db, request) {
 async function shopParts(db) {
   const [c, p, v, s, ph] = await db.batch([
     db.prepare('SELECT id, parent_id, name, range_from, sort FROM categories WHERE deleted = 0 ORDER BY sort, range_from, name COLLATE NOCASE'),
-    db.prepare('SELECT id, part_no, name, category_id FROM parts WHERE deleted = 0 ORDER BY CAST(part_no AS INTEGER)'),
+    db.prepare('SELECT id, part_no, name, name_pt, category_id FROM parts WHERE deleted = 0 ORDER BY CAST(part_no AS INTEGER)'),
     db.prepare('SELECT id, part_id, colour, used, sku FROM variants WHERE deleted = 0 ORDER BY used, colour COLLATE NOCASE'),
     db.prepare('SELECT variant_id, SUM(qty) AS stock FROM moves GROUP BY variant_id'),
     db.prepare('SELECT part_id, MIN(id) AS photo_id FROM photos WHERE deleted = 0 GROUP BY part_id'),
@@ -1676,11 +1772,13 @@ async function handleApi(request, env, ctx) {
 
   switch (parts[0]) {
     case 'users': return handleUsers(request, db, parts, user);
+    case 'translate': return handleTranslate(request, db, env);
+    case 'rates': if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed'); return handleRates(db);
     case 'settings': return handleSettings(request, db, who);
     case 'categories': return handleCategories(request, db, parts, who);
     case 'parts':
       if (parts.length === 3 && parts[2] === 'moves' && request.method === 'GET') return json(await partMoves(db, uuid(parts[1], 'Part')));
-      return handleParts(request, db, parts, who, url);
+      return handleParts(request, db, parts, who, url, env, ctx);
     case 'variants': return handleVariants(request, db, parts, who);
     case 'photos': return handlePhotos(request, db, parts, who, url);
     case 'moves':

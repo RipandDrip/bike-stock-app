@@ -10,6 +10,8 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
   },
+  // Workers AI (free daily allowance): translates part names and notes into Portuguese
+  "ai": { "binding": "AI" },
   "d1_databases": [
     {
       "binding": "DB",
