@@ -1036,3 +1036,15 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .card .head.has-thumb > div:last-child { flex: 1; min-width: 0; }
 .card .row3 { display: flex; justify-content: space-between; align-items: flex-end; gap: 8px; }
 .card .row3 .used-tag { flex: none; margin: 0; }
+.det2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin: 12px 0; font-size: 15px; }
+.det2 > div { min-width: 0; }
+.det2 b { display: block; font-weight: 700; }
+.det2 span { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.det2 .wide { grid-column: 1 / -1; }
+.photo-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
+.photo-row .det-photos { margin-top: 0; }
+.photo-row .file-btn { margin: 0; }
+.details .actions.stock-btns { justify-content: flex-start; }
+.details .actions.spread > span { display: flex; gap: 10px; align-items: center; }
+.details .actions.stock-btns { flex-wrap: nowrap; gap: 10px; }
+.details .actions.stock-btns .ybox.small { font-size: 13px; padding: .55em .6em; white-space: normal; flex: 1 1 0; min-width: 0; margin: 0; line-height: 1.2; }

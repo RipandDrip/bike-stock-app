@@ -210,7 +210,7 @@ async function pageParts() {
       const neg = all.some((v) => v.stock < 0);
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
-          <div class="title">${esc(PN(p))}${p.order_name ? ` (${esc(p.order_name)})` : ''}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
+          <div class="title">${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
           <div class="alt">ID: ${esc(p.part_no)} · ${t('Cost')}: ${money(p.cost_pence)} · ${t('Sell')}: ${money(p.sell_pence)}</div>
           <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</span>${usedTag}</div>
         </div></div>
@@ -252,25 +252,29 @@ function secondTap(btn) {
 function partDetails(el, p, refresh, formEl, render) {
   const vs = p.variants.filter((v) => !v.deleted);
   el.innerHTML = `
-    <dl class="det">
-      <dt>${t('Part ID')}</dt><dd>${esc(p.part_no)}</dd>
-      ${p.order_name ? `<dt>${t('Order name')}</dt><dd>${esc(p.order_name)}</dd>` : ''}
-      <dt>${t('Category')}</dt><dd>${esc(catPath(p.category_id))}</dd>
-      <dt>${t('Cost price')}</dt><dd>${money(p.cost_pence)}${p.cost_cur ? ` <small class="note">(${t('from {a} at {r}', { a: curMoney(p.cost_orig, p.cost_cur), r: p.cost_rate })})</small>` : ''}</dd>
-      <dt>${t('Sell price')}</dt><dd>${money(p.sell_pence)}</dd>
-      ${PNOTES(p) ? `<dt>${t('Notes')}</dt><dd>${esc(PNOTES(p))}</dd>` : ''}
-      ${p.name_pt || p.notes_pt ? `<dt>${LANG === 'pt' ? t('In English') : t('In Portuguese')}</dt><dd>${esc(LANG === 'pt' ? p.name : p.name_pt || '')}${(LANG === 'pt' ? p.notes : p.notes_pt) ? `<br><small class="note">${esc(LANG === 'pt' ? p.notes : p.notes_pt)}</small>` : ''}</dd>` : ''}
-    </dl>
+    <div class="det2">
+      <div><b>${t('Part ID')}</b><span>${esc(p.part_no)}</span></div>
+      <div><b>${t('Order name')}</b><span>${p.order_name ? esc(p.order_name) : '–'}</span></div>
+      <div><b>${t('Category')}</b><span>${esc(catPath(p.category_id))}</span></div>
+      <div><b>${t('Sell price')}</b><span>${money(p.sell_pence)}</span></div>
+      <div class="wide"><b>${t('Cost price')}</b><span>${money(p.cost_pence)}${p.cost_cur ? ` <small class="note">(${t('from {a} at {r}', { a: curMoney(p.cost_orig, p.cost_cur), r: p.cost_rate })})</small>` : ''}</span></div>
+      ${PNOTES(p) ? `<div class="wide"><b>${t('Notes')}</b><span>${esc(PNOTES(p))}</span></div>` : ''}
+      ${p.name_pt || p.notes_pt ? `<div class="wide"><b>${LANG === 'pt' ? t('In English') : t('In Portuguese')}</b><span>${esc(LANG === 'pt' ? p.name : p.name_pt || '')}${(LANG === 'pt' ? p.notes : p.notes_pt) ? `<br><small class="note">${esc(LANG === 'pt' ? p.notes : p.notes_pt)}</small>` : ''}</span></div>` : ''}
+    </div>
     <table class="vt"><thead><tr><th>${t('Version')}</th><th>SKU</th><th class="num">${t('Stock')}</th><th class="num">${t('Cost')}</th></tr></thead>
       <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}<br><small class="note">${v.last_counted ? t('Last counted {d}', { d: niceDate(v.last_counted.slice(0, 10)) }) : t('Never counted')}</small></td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td></tr>`).join('')}</tbody></table>
-    ${p.photo_count ? '<div class="det-photos"></div>' : ''}
-    <div class="actions">
-      ${p.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete">🗑 ${t('Delete')}</button>` : `
-      <button type="button" class="ybox small white" data-act="edit">${t('Edit')}</button>
+    <div class="photo-row">
+      ${p.photo_count ? '<div class="det-photos"></div>' : ''}
+      ${p.deleted ? '' : `<label class="ybox small white file-btn" data-act="photo">📷 ${t('Take photo')}<input type="file" accept="image/*" capture="environment" hidden data-cam></label>`}
+    </div>
+    ${p.deleted ? '' : `<div class="actions stock-btns">
       <button type="button" class="ybox small" data-act="used">+ ${t('Add used stock')}</button>
       <button type="button" class="ybox small" data-act="adjust">± ${t('Adjust stock')}</button>
-      <label class="ybox small white file-btn" data-act="photo">📷 ${t('Take photo')}<input type="file" accept="image/*" capture="environment" hidden data-cam></label>`}
+    </div>`}
+    <div class="actions spread">
       <button type="button" class="btn-plain" data-act="hist">🕘 ${t('History')}</button>
+      <span>${p.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete">🗑 ${t('Delete')}</button>`
+        : `<button type="button" class="ybox small white" data-act="edit">${t('Edit')}</button>`}</span>
     </div>
     <div class="sub-form"></div>`;
   if (p.photo_count) {
