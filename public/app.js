@@ -73,7 +73,8 @@ let PARTS = [];  // all parts, archived too, with variants and stock
 let SETTINGS = { shops: ['Shop 1', 'Shop 2'] };
 async function loadCats() { CATS = await api('categories'); return CATS; }
 async function loadParts() { PARTS = await api('parts'); return PARTS; }
-const catById = (id) => CATS.find((c) => c.id === id);
+let TEMP_CATS = []; // new main categories from an Excel import, until they are really made
+const catById = (id) => CATS.find((c) => c.id === id) || TEMP_CATS.find((c) => c.id === id);
 const mainCats = (all = false) => CATS.filter((c) => !c.parent_id && (all || !c.deleted));
 const subCats = (pid, all = false) => CATS.filter((c) => c.parent_id === pid && (all || !c.deleted));
 function catPath(id) {
@@ -594,67 +595,102 @@ function freeBlock(taken, size) {
   return null;
 }
 
-// Reads the CSV rows and sorts everything into: ready to import, fixed for you, your choice (duplicate names), can't be guessed.
-// chosenId: '' = work out the category from each ID; otherwise all rows go into that category.
-function buildImport(rows, chosenId, subOverrides = {}) {
-  // The column names can be under a title (e.g. row 3): use the first row that has a "Name" column
-  const hi = rows.slice(0, 15).findIndex((r) => r.some((h) => IMPORT_COLS.name.includes(String(h).trim().toLowerCase())));
-  if (hi < 0) return { fatal: t('No "Name" column found') };
-  const head = rows[hi].map((h) => String(h).trim().toLowerCase());
-  const col = {};
-  for (const [k, names] of Object.entries(IMPORT_COLS)) col[k] = head.findIndex((h) => names.includes(h));
-  const chosen = chosenId ? catById(chosenId) : null;
-  const chosenMain = chosen && !chosen.parent_id ? chosen : null;
+// Reads the rows and sorts everything into: ready to import, fixed for you, your choice (duplicate names), can't be guessed.
+// CSV: buildImport(rows, chosenId) – chosenId '' = work out the category from each ID; otherwise all rows go into that category.
+// Excel workbook: buildImport({ sheets: [{ name, rows }] }) – each tab is a main category (matched by name, or a new one).
+// overrides: edits made in the check popup, for new sub-categories (key = their key) and new main categories ('main:' + key).
+function buildImport(input, chosenId, overrides = {}) {
+  const book = input && input.sheets ? input.sheets : null;
+  const sheets = book || [{ name: '', rows: input }];
   const taken = CATS.filter((c) => !c.deleted && hasRange(c)).map((c) => [c.range_from, c.range_to]);
-  const newSubs = new Map(); // normName -> { name, parent_id, range_from, range_to, groups: [] }
-  let section = null;        // heading row in force: { cat } existing sub-category or { sub } new one
+  const nTaken = taken.length;
+  const newSubs = new Map();  // key -> { key, name, parent_id, range_from, range_to, groups: [] }
+  const newMains = new Map(); // key -> { key, id: 'new-main:…', tab, name, parent_id: null, isNew, skip }
   let headingsIgnored = 0;
-  const get = (r, k) => (col[k] >= 0 ? String(r[col[k]] ?? '').trim() : '');
-  const bad = [];         // { line, raw, why }
+  const bad = [];         // { line, tab, si, raw, why }
   const fixed = [];       // text lines
   const groups = new Map(); // key -> { part_no, name, rows: [...] }
-  rows.slice(hi + 1).forEach((r, i) => {
-    const line = hi + i + 2;
-    const no = get(r, 'part_no').replace(/\.0+$/, '');
-    const name = get(r, 'name');
-    const fail = (why) => bad.push({ line, raw: r, why });
-    // a heading is a row with one filled cell in capitals (merged heading cells land in the first column, so any column counts)
-    const filled = r.map((x) => String(x ?? '').trim()).filter(Boolean);
-    if (filled.length === 1 && !/^\d+$/.test(filled[0]) && isHeading(filled[0], [])) {
-      if (!chosenMain) { headingsIgnored++; return; }
-      const head0 = filled[0];
-      const nn = normName(head0);
-      const sub = subCats(chosenMain.id).find((c) => normName(c.name) === nn);
-      if (sub) { section = { cat: sub }; return; }
-      if (!newSubs.has(nn)) newSubs.set(nn, { key: nn, heading: head0, name: (subOverrides[nn] && subOverrides[nn].name) || titleCase(head0), parent_id: chosenMain.id, groups: [], line });
-      section = { sub: newSubs.get(nn) };
-      return;
-    }
-    if (!name && !no) return fail(t('missing name and ID'));
-    if (no && !/^\d{1,6}$/.test(no)) return fail(t('ID "{x}" is not a number', { x: no }));
-    const qtyTxt = get(r, 'qty');
-    const qty = qtyTxt === '' ? 0 : Number(qtyTxt);
-    if (!Number.isInteger(qty) || qty < 0) return fail(t('quantity "{x}" is not a whole number', { x: qtyTxt }));
-    const cost = toPence(get(r, 'cost')), sell = toPence(get(r, 'sell'));
-    if (cost === undefined) return fail(t('cost "{x}" looks wrong', { x: get(r, 'cost') }));
-    if (sell === undefined) return fail(t('sell price "{x}" looks wrong', { x: get(r, 'sell') }));
-    // rows with an ID group by ID; rows without one group by name (same name, different colours = one part)
-    const secKey = section ? (section.cat ? section.cat.id : 'new:' + normName(section.sub.name)) : '';
-    const key = no ? 'id:' + no : 'name:' + secKey + ':' + normName(name);
-    let g = groups.get(key);
-    if (!g) {
-      if (!name) return fail(t('missing name'));
-      g = { key, part_no: no, name, order_name: get(r, 'order_name'), notes: get(r, 'notes'), cost_pence: cost, sell_pence: sell, rows: [], lines: [],
-        section: section ? section.cat || null : null, newSub: section && section.sub ? section.sub : null };
-      groups.set(key, g);
-    }
-    const colour = get(r, 'colour');
-    if (g.rows.some((v) => v.colour.toLowerCase() === colour.toLowerCase())) return fail(t('listed twice{c}', { c: colour ? ' (' + colour + ')' : '' }));
-    if (g.rows.length && (!colour || !g.rows[0].colour)) return fail(t('same part on several rows, so each row needs a colour'));
-    g.rows.push({ colour, sku: get(r, 'sku'), opening_qty: qty, line, raw: r });
-    g.lines.push(line);
+  const heads = [];       // column names row, per tab
+  TEMP_CATS = [];
+  sheets.forEach((sh, si) => {
+    const tab = book ? String(sh.name || '').trim() : '';
+    const rows = sh.rows || [];
+    // The column names can be under a title (e.g. row 3): use the first row that has a "Name" column
+    const hi = rows.slice(0, 15).findIndex((r) => (r || []).some((h) => IMPORT_COLS.name.includes(String(h ?? '').trim().toLowerCase())));
+    if (hi < 0) { if (book && rows.some((r) => r && r.some((x) => String(x ?? '').trim()))) fixed.push(t('Tab "{x}" was skipped: no "Name" column', { x: tab })); return; }
+    const head = rows[hi].map((h) => String(h ?? '').trim().toLowerCase());
+    heads[si] = rows[hi];
+    const col = {};
+    for (const [k, names] of Object.entries(IMPORT_COLS)) col[k] = head.findIndex((h) => names.includes(h));
+    // which main category this tab (or the chosen category) is
+    let chosen;
+    if (book) {
+      const mk = 'main:' + normName(tab);
+      const o = overrides[mk] || {};
+      const want = normName(o.name || tab);
+      chosen = mainCats().find((c) => normName(c.name) === want);
+      if (chosen && o.name && normName(o.name) !== normName(tab)) fixed.push(t('Tab "{x}" goes into the main category {c}', { x: tab, c: chosen.name }));
+      if (!chosen) {
+        chosen = newMains.get(mk);
+        if (!chosen) {
+          chosen = { key: mk, id: 'new-main:' + normName(tab), tab, name: o.name || tab, parent_id: null, range_from: null, range_to: null, isNew: true, skip: !!o.skip, deleted: 0 };
+          newMains.set(mk, chosen);
+          TEMP_CATS.push(chosen);
+        }
+        if (chosen.skip) return;
+      }
+    } else chosen = chosenId ? catById(chosenId) : null;
+    const chosenMain = chosen && !chosen.parent_id ? chosen : null;
+    let section = null; // heading row in force: { cat } existing sub-category or { sub } new one
+    const get = (r, k) => (col[k] >= 0 ? String(r[col[k]] ?? '').trim() : '');
+    rows.slice(hi + 1).forEach((r0, i) => {
+      const r = r0 || [];
+      const line = book ? hi + i + 2 : hi + i + 2;
+      const filled = r.map((x) => String(x ?? '').trim()).filter(Boolean);
+      if (!filled.length) return; // empty row
+      const no = get(r, 'part_no').replace(/\.0+$/, '');
+      const name = get(r, 'name');
+      const fail = (why) => bad.push({ line, tab, si, raw: r, why });
+      // a heading is a row with one filled cell in capitals (merged heading cells land in the first column, so any column counts)
+      if (filled.length === 1 && !/^\d+$/.test(filled[0]) && isHeading(filled[0], [])) {
+        if (!chosenMain) { headingsIgnored++; return; }
+        const head0 = filled[0];
+        const nn = normName(head0);
+        const key = book ? normName(tab) + '|' + nn : nn;
+        const sub = chosenMain.isNew ? null : subCats(chosenMain.id).find((c) => normName(c.name) === nn);
+        if (sub) { section = { cat: sub }; return; }
+        if (!newSubs.has(key)) newSubs.set(key, { key, heading: head0, name: (overrides[key] && overrides[key].name) || titleCase(head0), parent_id: chosenMain.id, groups: [], line, tab });
+        section = { sub: newSubs.get(key) };
+        return;
+      }
+      if (!name && !no) return fail(t('missing name and ID'));
+      if (no && !/^\d{1,6}$/.test(no)) return fail(t('ID "{x}" is not a number', { x: no }));
+      const qtyTxt = get(r, 'qty');
+      const qty = qtyTxt === '' ? 0 : Number(qtyTxt);
+      if (!Number.isInteger(qty) || qty < 0) return fail(t('quantity "{x}" is not a whole number', { x: qtyTxt }));
+      const cost = toPence(get(r, 'cost')), sell = toPence(get(r, 'sell'));
+      if (cost === undefined) return fail(t('cost "{x}" looks wrong', { x: get(r, 'cost') }));
+      if (sell === undefined) return fail(t('sell price "{x}" looks wrong', { x: get(r, 'sell') }));
+      // rows with an ID group by ID; rows without one group by name (same name, different colours = one part)
+      const secKey = section ? (section.cat ? section.cat.id : 'new:' + section.sub.key) : 'tab:' + (chosen ? chosen.id : '');
+      const key = no ? 'id:' + no : 'name:' + secKey + ':' + normName(name);
+      let g = groups.get(key);
+      if (!g) {
+        if (!name) return fail(t('missing name'));
+        g = { key, part_no: no, name, order_name: get(r, 'order_name'), notes: get(r, 'notes'), cost_pence: cost, sell_pence: sell, rows: [], lines: [], tab, si, chosen,
+          section: section ? section.cat || null : null, newSub: section && section.sub ? section.sub : null };
+        groups.set(key, g);
+      }
+      const colour = get(r, 'colour');
+      if (g.rows.some((v) => v.colour.toLowerCase() === colour.toLowerCase())) return fail(t('listed twice{c}', { c: colour ? ' (' + colour + ')' : '' }));
+      if (g.rows.length && (!colour || !g.rows[0].colour)) return fail(t('same part on several rows, so each row needs a colour'));
+      g.rows.push({ colour, sku: get(r, 'sku'), opening_qty: qty, line, tab, si, raw: r });
+      g.lines.push(line);
+    });
   });
-  const dropGroup = (g, why) => { for (const v of g.rows) bad.push({ line: v.line, raw: v.raw, why }); groups.delete(g.key); };
+  if (!heads.some(Boolean) && !newMains.size) return { fatal: t('No "Name" column found') };
+  const where = (g) => (g.tab ? g.tab + ' · ' : '');
+  const dropGroup = (g, why) => { for (const v of g.rows) bad.push({ line: v.line, tab: v.tab, si: v.si, raw: v.raw, why }); groups.delete(g.key); };
   const byNo = new Map(PARTS.map((p) => [p.part_no, p]));
   const usedNos = new Set([...PARTS.map((p) => p.part_no), ...[...groups.values()].map((g) => g.part_no).filter(Boolean)]);
   const appByName = new Map();
@@ -664,12 +700,12 @@ function buildImport(rows, chosenId, subOverrides = {}) {
   const updates = []; // parts already in the app that the sheet changes: { g, p, fields, newColours, apply }
   let unchanged = 0;
   const live = (p) => !p.deleted;
-  // which existing part is this row? by ID, else by name in the same sub-category (or the chosen category)
+  // which existing part is this row? by ID, else by name in the same sub-category (or the chosen category / tab)
   function findMatch(g) {
     if (g.part_no) return byNo.get(g.part_no) || null;
     if (g.newSub) return null;
     const nn = normName(g.name);
-    const scope = g.section ? [g.section.id] : chosen ? [chosen.id, ...subCats(chosen.id).map((c) => c.id)] : null;
+    const scope = g.section ? [g.section.id] : g.chosen ? [g.chosen.id, ...subCats(g.chosen.id).map((c) => c.id)] : null;
     const hits = PARTS.filter((p) => live(p) && normName(p.name) === nn && (!scope || scope.includes(p.category_id)));
     return hits.length === 1 ? hits[0] : null;
   }
@@ -691,17 +727,17 @@ function buildImport(rows, chosenId, subOverrides = {}) {
     if (newColours.length) f.push({ key: 'colours', text: t('New colours: {c}', { c: newColours.join(', ') }) });
     return { fields: f, newColours, colourNote };
   }
-  // numbers inside the chosen category's sub-categories are skipped, so new IDs stay in the chosen category
-  const subRanges = chosen ? subCats(chosen.id).filter(hasRange) : [];
+  // numbers inside a category's sub-categories are skipped, so new IDs stay in that category itself
   function nextId(c) {
     for (let n = c.range_from; n <= c.range_to; n++) {
-      if (usedNos.has(String(n)) || (chosen && c.id === chosen.id && subRanges.some((s) => inRange(s, n)))) continue;
+      if (usedNos.has(String(n)) || CATS.some((s) => s.parent_id === c.id && !s.deleted && inRange(s, n))) continue;
       usedNos.add(String(n)); return String(n);
     }
     return null;
   }
   const seenInFile = new Map();
   for (const g of [...groups.values()]) {
+    const chosen = g.chosen;
     // already in the app: show what the sheet changes (stock is not changed by a re-upload)
     const match = findMatch(g);
     if (match) {
@@ -709,79 +745,86 @@ function buildImport(rows, chosenId, subOverrides = {}) {
       seenInFile.set(normName(g.name), g);
       if (g.newSub) g.newSub.used = true;
       const ch = changesFor(g, match);
-      if (ch.colourNote) bad.push({ line: g.lines[0], raw: g.rows[0].raw, why: `${match.part_no} ${match.name} ${ch.colourNote}` });
+      if (ch.colourNote) bad.push({ line: g.lines[0], tab: g.tab, si: g.si, raw: g.rows[0].raw, why: `${match.part_no} ${match.name} ${ch.colourNote}` });
       if (ch.fields.length) updates.push({ g, p: match, ...ch, apply: true });
       else { unchanged++; updates.push({ g, p: match, fields: [], newColours: [], same: true }); }
       groups.delete(g.key);
       continue;
     }
-    const existingSameId = null;
     // category (worked out now, used only if the part is really added)
     let catWhy = null;
-    if (!existingSameId) {
-      if (g.part_no) {
-        const auto = categoryForId(g.part_no);
-        if (g.section && (!hasRange(g.section) || inRange(g.section, g.part_no))) g.category_id = g.section.id;
-        else if (chosen) {
-          if (auto && (auto.id === chosen.id || auto.parent_id === chosen.id)) g.category_id = auto.id;
-          else if (!hasRange(chosen) || inRange(chosen, g.part_no)) g.category_id = chosen.id;
-          else catWhy = t('ID {x} is not in {c} ({r})', { x: g.part_no, c: catPath(chosen.id), r: rangeText(chosen) });
-        } else if (auto) g.category_id = auto.id;
-        else catWhy = t('no category has a range that includes ID {x}', { x: g.part_no });
-      } else if (g.newSub) { g.needsId = true; }
-      else if (g.section) {
-        if (!hasRange(g.section)) catWhy = t('no ID, and {c} has no number range to take one from', { c: catPath(g.section.id) });
-        else { g.category_id = g.section.id; g.needsId = true; }
-      } else if (!chosen) catWhy = t('no ID. Choose a category above and the app will give it one');
-      else if (!hasRange(chosen)) catWhy = t('no ID, and {c} has no number range to take one from', { c: catPath(chosen.id) });
-      else { g.category_id = chosen.id; g.needsId = true; }
-    }
+    if (g.part_no) {
+      const auto = categoryForId(g.part_no);
+      if (g.section && (!hasRange(g.section) || inRange(g.section, g.part_no))) g.category_id = g.section.id;
+      else if (g.newSub) g.category_id = null; // set once the sub-category is made
+      else if (chosen) {
+        if (auto && (auto.id === chosen.id || auto.parent_id === chosen.id)) g.category_id = auto.id;
+        else if (chosen.isNew && auto) catWhy = t('ID {x} is in the range of {c}, not in a new main category', { x: g.part_no, c: catPath(auto.id) });
+        else if (!hasRange(chosen) || inRange(chosen, g.part_no)) g.category_id = chosen.id;
+        else catWhy = t('ID {x} is not in {c} ({r})', { x: g.part_no, c: catPath(chosen.id), r: rangeText(chosen) });
+      } else if (auto) g.category_id = auto.id;
+      else catWhy = t('no category has a range that includes ID {x}', { x: g.part_no });
+    } else if (g.newSub) { g.needsId = true; }
+    else if (g.section) {
+      if (!hasRange(g.section)) catWhy = t('no ID, and {c} has no number range to take one from', { c: catPath(g.section.id) });
+      else { g.category_id = g.section.id; g.needsId = true; }
+    } else if (!chosen) catWhy = t('no ID. Choose a category above and the app will give it one');
+    else if (chosen.isNew) { g.category_id = chosen.id; g.needsId = true; g.newMain = chosen; }
+    else if (!hasRange(chosen)) catWhy = t('no ID, and {c} has no number range to take one from', { c: catPath(chosen.id) });
+    else { g.category_id = chosen.id; g.needsId = true; }
     // duplicate names (in the app, or earlier in this file)
     const nn = normName(g.name);
-    const existing = existingSameId || appByName.get(nn);
+    const existing = appByName.get(nn);
     const fileTwin = seenInFile.get(nn);
     seenInFile.set(nn, g);
     if (existing || fileTwin) {
       const target = existing || null;
-      const live = target ? target.variants.filter((v) => !v.deleted && !v.used) : [];
-      const canTopUp = !!target && !target.deleted && g.rows.every((r) => live.some((v) => String(v.colour || '').toLowerCase() === r.colour.toLowerCase()));
-      const canAdd = !existingSameId && !catWhy;
+      const liveV = target ? target.variants.filter((v) => !v.deleted && !v.used) : [];
+      const canTopUp = !!target && !target.deleted && g.rows.every((r) => liveV.some((v) => String(v.colour || '').toLowerCase() === r.colour.toLowerCase()));
+      const canAdd = !catWhy;
       if (!canTopUp && !canAdd) { dropGroup(g, catWhy || t('ID {x} is already used by "{n}"', { x: g.part_no, n: target.name })); continue; }
-      choices.push({ g, existing: target, twinLine: fileTwin ? fileTwin.lines[0] : null, canAdd, canTopUp, choice: 'skip' });
+      choices.push({ g, existing: target, twin: fileTwin ? where(fileTwin) + t('Row {r}', { r: fileTwin.lines[0] }) : null, canAdd, canTopUp, choice: 'skip' });
       continue;
     }
     if (catWhy) { dropGroup(g, catWhy); continue; }
     g.include = true;
     ready.push(g);
   }
-  // IDs for rows without one (in file order, after duplicates are known so skipped ones don't use up numbers)
-  // New sub-categories (from heading rows) get a free block of 100 IDs (more if needed)
-  // You can set the range yourself in the check popup; it must not overlap another category's range
-  const manual = (ns) => { const o = subOverrides[ns.key]; return o && (String(o.from ?? '') !== '' || String(o.to ?? '') !== ''); };
-  for (const ns of [...newSubs.values()].sort((a, b) => manual(b) - manual(a))) {
-    const o = subOverrides[ns.key];
+  // Number ranges for new categories. You can set them yourself in the check popup (they must not overlap another range).
+  // Otherwise: new sub-categories get a free block of 100 IDs (more if needed); a new main category gets one only if
+  // parts directly in it need IDs.
+  const manual = (ns) => { const o = overrides[ns.key]; return !!o && (String(o.from ?? '') !== '' || String(o.to ?? '') !== ''); };
+  const items = [...[...newMains.values()].filter((m) => !m.skip), ...newSubs.values()];
+  for (const ns of items.sort((a, b) => manual(b) - manual(a))) {
+    const o = overrides[ns.key];
     if (manual(ns)) {
       if (String(o.from ?? '') === '' || String(o.to ?? '') === '') { ns.rangeError = t('Fill in both ends of the number range, or neither'); continue; }
       const a = Number(o.from), b = Number(o.to);
       const clash = (x, y) => CATS.find((c) => !c.deleted && hasRange(c) && c.range_from <= y && c.range_to >= x);
       if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b > 999999 || a > b) ns.rangeError = t('Number range: "from" must be lower than "to"');
       else if (clash(a, b)) ns.rangeError = t('That number range overlaps with "{x}"', { x: clash(a, b).name });
-      else if (taken.slice(CATS.filter((c) => !c.deleted && hasRange(c)).length).some(([x, y]) => x <= b && y >= a)) ns.rangeError = t('That number range overlaps another new sub-category');
+      else if (taken.slice(nTaken).some(([x, y]) => x <= b && y >= a)) ns.rangeError = t('That number range overlaps another new category');
       if (!ns.rangeError) { ns.range_from = a; ns.range_to = b; taken.push([a, b]); }
       continue;
     }
-    const n = [...groups.values()].filter((g) => g.newSub === ns).length;
+    const n = [...groups.values()].filter((g) => (ns.isNew ? g.newMain === ns && g.needsId : g.newSub === ns)).length;
+    if (ns.isNew && !n) continue;
     const block = freeBlock(taken, Math.max(100, Math.ceil(n / 100) * 100));
     if (block) { ns.range_from = block[0]; ns.range_to = block[1]; }
   }
+  // IDs for rows without one (in file order, after duplicates are known so skipped ones don't use up numbers)
   const assign = (g) => {
     if (!g.needsId || g.part_no) return true;
-    const c = g.newSub || catById(g.category_id);
+    const c = g.newSub || g.newMain || catById(g.category_id);
     const id = hasRange(c) ? nextId(c) : null;
-    if (!id) { dropGroup(g, g.newSub ? (g.newSub.rangeError ? `${g.newSub.name}: ${g.newSub.rangeError}` : hasRange(g.newSub) ? t('no free ID left in {c} ({r})', { c: g.newSub.name, r: rangeText(g.newSub) }) : t('no free number block for the new sub-category {c}', { c: g.newSub.name })) : t('no free ID left in {c} ({r})', { c: catPath(c.id), r: rangeText(c) })); return false; }
+    if (!id) {
+      const nc = g.newSub || g.newMain;
+      dropGroup(g, nc ? (nc.rangeError ? `${nc.name}: ${nc.rangeError}` : hasRange(nc) ? t('no free ID left in {c} ({r})', { c: nc.name, r: rangeText(nc) }) : t('no free number block for the new sub-category {c}', { c: nc.name })) : t('no free ID left in {c} ({r})', { c: catPath(c.id), r: rangeText(c) }));
+      return false;
+    }
     g.part_no = id;
     if (g.newSub) g.newSub.groups.push(g);
-    fixed.push(t('Row {r} "{n}" has no ID: it gets {x}', { r: g.lines.join(', '), n: g.name, x: id }));
+    fixed.push(where(g) + t('Row {r} "{n}" has no ID: it gets {x}', { r: g.lines.join(', '), n: g.name, x: id }));
     return true;
   };
   for (const g of [...ready]) if (!assign(g)) ready.splice(ready.indexOf(g), 1);
@@ -793,12 +836,22 @@ function buildImport(rows, chosenId, subOverrides = {}) {
     if (clash) { ready.splice(ready.indexOf(g), 1); dropGroup(g, t('SKU {s} is already used', { s: clash })); continue; }
     mine.forEach((s) => skus.set(s, g.part_no));
   }
-  bad.sort((a, b) => a.line - b.line);
-  const subsUsed = [...newSubs.values()].filter((ns) => ns.used || [...groups.values()].some((g) => g.newSub === ns));
+  bad.sort((a, b) => (a.si || 0) - (b.si || 0) || a.line - b.line);
   const subsShown = [...newSubs.values()].filter((ns) => ns.used || bad.some((b) => b.why.startsWith(ns.name + ':')) || [...groups.values()].some((g) => g.newSub === ns));
-  void subsUsed;
   if (headingsIgnored) fixed.push(t('{n} heading rows (in capitals) were skipped. To use them as sub-categories, choose a main category above.', { n: headingsIgnored }));
-  return { ready, choices, fixed, bad, assign, head: rows[hi], newSubs: [...newSubs.values()], subsShown, updates, unchanged };
+  return { ready, choices, fixed, bad, assign, book: !!book, head: heads.find(Boolean) || [], heads, tabs: sheets.map((s) => String(s.name || '').trim()),
+    newSubs: [...newSubs.values()], subsShown, newMains: [...newMains.values()], updates, unchanged };
+}
+const rowLbl = (tab, r) => (tab ? tab + ' · ' : '') + t('Row {r}', { r });
+// The skipped rows, to fix and import again: an .xlsx with the same tabs for a workbook, else a CSV
+function badDownload(res) {
+  if (!res.book) return csvDownload('skipped-rows', res.head, res.bad.map((b) => b.raw));
+  const sheets = [];
+  res.tabs.forEach((name, si) => {
+    const rows = res.bad.filter((b) => b.si === si).map((b) => b.raw.map((x) => String(x ?? '')));
+    if (rows.length) sheets.push({ name, rows: [res.heads[si] || [], ...rows], kinds: ['head'] });
+  });
+  fileDownload(XLSX.write(sheets), `skipped-rows-${todayIso()}.xlsx`);
 }
 const asPart = (g) => ({ part_no: g.part_no, name: g.name, order_name: g.order_name, notes: g.notes, category_id: g.category_id, cost_pence: g.cost_pence, sell_pence: g.sell_pence,
   variants: g.rows.map((v) => ({ colour: v.colour, sku: v.sku, opening_qty: v.opening_qty })) });
@@ -806,31 +859,47 @@ const asPart = (g) => ({ part_no: g.part_no, name: g.name, order_name: g.order_n
 function importPanel(formEl, done) {
   formEl.innerHTML = `<div class="panel"><h2>📥 ${t('Import from Excel')}</h2>
     <ol class="note steps">
-      <li>${t('In Excel, make sure row 1 has the column names: ID, Name, Quantity, Cost, Sell, Colour (Order name and SKU are optional).')}</li>
+      <li>${t('The column names: ID, Name, Quantity, Cost, Sell, Colour (Order name, SKU and Notes are optional). Title rows above them are fine.')}</li>
       <li>${t('A part with several colours: one row per colour, same ID (or same name if it has no ID yet).')}</li>
-      <li>${t('Excel: File → Save a copy (or Save As) → "CSV UTF-8 (Comma delimited) (*.csv)" → Save. Google Sheets: open the tab, then File → Download → Comma-separated values (.csv). Each tab is its own file.')}</li>
-      <li>${t('Title rows above the column names are fine. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories inside the main category you choose.')}</li>
-      <li>${t('Choose the category (optional), then the .csv file. You get a check before anything is saved.')}</li>
+      <li>${t('Whole workbook (best): each tab is a main category, matched by the tab name. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories. Google Sheets: File → Download → Microsoft Excel (.xlsx). Excel: just save it.')}</li>
+      <li>${t('One tab only: save it as CSV (Excel: File → Save a copy → "CSV UTF-8". Google Sheets: File → Download → .csv) and choose its category below.')}</li>
+      <li>${t('Choose the file. You get a check before anything is saved.')}</li>
     </ol>
     <p><button type="button" class="btn-plain" data-act="tpl">⬇ ${t('Download a blank template')}</button></p>
+    <label class="ybox small file-btn">${t('Choose Excel or CSV file')}<input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
+    <details><summary>${t('For a CSV file: category (optional)')}</summary>
     <label>${t('Category')}<select name="cat"><option value="">${t('Work it out from the IDs')}</option>${catOptions('')}</select></label>
-    <p class="note">${t('Pick a category to put the whole list there. Rows without an ID then get the next free IDs from its number range.')}</p>
-    <label class="ybox small file-btn">${t('Choose CSV file')}<input type="file" accept=".csv,text/csv" hidden></label>
+    <p class="note">${t('Pick a category to put the whole list there. Rows without an ID then get the next free IDs from its number range. Not used for an Excel workbook: there the tab names decide.')}</p></details>
     <div data-out></div>
     <div class="actions"><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div></div>`;
   formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const out = formEl.querySelector('[data-out]');
   const fileIn = formEl.querySelector('input[type=file]');
   formEl.querySelector('[data-act=x]').onclick = () => { formEl.innerHTML = ''; };
-  formEl.querySelector('[data-act=tpl]').onclick = () => csvDownload('stock-import-template', IMPORT_HEAD, []);
+  formEl.querySelector('[data-act=tpl]').onclick = () => fileDownload(XLSX.write([
+    { name: t('Example category'), rows: [[t('Example category') + ' – ' + t('parts list')], [], ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Colour', 'SKU'], ['ELECTRICAL']],
+      kinds: ['title', '', 'head', 'section'], widths: EXPORT_WIDTHS, freezeRow: 3 }]), 'stock-import-template.xlsx');
   formEl.querySelector('[name=cat]').onchange = () => { fileIn.value = ''; out.innerHTML = ''; };
   fileIn.onchange = async () => {
     const file = fileIn.files[0];
     if (!file) return;
-    if (/\.xlsx?$/i.test(file.name)) { out.innerHTML = `<p class="check bad">${t('That is an Excel file. Save it as CSV first (step 3).')}</p>`; return; }
+    if (/\.xls$/i.test(file.name)) { out.innerHTML = `<p class="check bad">${t('That is an old Excel file (.xls). In Excel use File → Save As → Excel Workbook (.xlsx).')}</p>`; return; }
     let res;
-    try { await loadCats(); await loadParts(); const rows = parseCsv(await file.text()); if (rows.length < 2) throw new Error(t('The file has no rows under the column names')); const catId = formEl.querySelector('[name=cat]').value; res = buildImport(rows, catId); res.rerun = (o) => buildImport(rows, catId, o); }
-    catch (e) { out.innerHTML = `<p class="check bad">${esc(e.message)}</p>`; return; }
+    try {
+      await loadCats(); await loadParts();
+      if (/\.xlsx$/i.test(file.name)) {
+        let sheets;
+        try { sheets = await XLSX.read(await file.arrayBuffer()); } catch { throw new Error(t('That Excel file could not be read. Save it again as .xlsx and try once more.')); }
+        if (!sheets.length) throw new Error(t('The file has no rows under the column names'));
+        const input = { sheets };
+        res = buildImport(input); res.rerun = (o) => buildImport(input, '', o);
+      } else {
+        const rows = parseCsv(await file.text());
+        if (rows.length < 2) throw new Error(t('The file has no rows under the column names'));
+        const catId = formEl.querySelector('[name=cat]').value;
+        res = buildImport(rows, catId); res.rerun = (o) => buildImport(rows, catId, o);
+      }
+    } catch (e) { out.innerHTML = `<p class="check bad">${esc(e.message)}</p>`; return; }
     fileIn.value = '';
     if (res.fatal) { out.innerHTML = `<p class="check bad">${esc(res.fatal)}</p>`; return; }
     importCheck(res, done, out);
@@ -838,36 +907,54 @@ function importPanel(formEl, done) {
 }
 
 // Download the parts list in the same layout as the import sheet (title, totals, column names, CAPITALS heading per sub-category)
+const EXPORT_HEAD = ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Colour', 'SKU'];
+const EXPORT_WIDTHS = [9, 38, 10, 10, 10, 26, 34, 14, 18];
+function partsListSheet(main) {
+  const num = (p) => (p === null || p === undefined ? '' : (p / 100).toFixed(2));
+  const rowsFor = (p) => {
+    const vs = p.variants.filter((v) => !v.deleted && !v.used);
+    return (vs.length ? vs : [{ colour: '', stock: 0, sku: '' }]).map((v) => [p.part_no, p.name, String(v.stock), num(p.cost_pence), num(p.sell_pence), p.order_name || '', p.notes || '', v.colour || '', v.sku]);
+  };
+  const live = PARTS.filter((p) => !p.deleted);
+  const body = [], kinds = [];
+  const push = (r, k = '') => { body.push(r); kinds.push(k); };
+  for (const p of live.filter((x) => x.category_id === main.id)) rowsFor(p).forEach((r) => push(r));
+  for (const sub of subCats(main.id)) {
+    const ps = live.filter((p) => p.category_id === sub.id);
+    if (!ps.length) continue;
+    push([sub.name.toUpperCase()], 'section');
+    for (const p of ps) rowsFor(p).forEach((r) => push(r));
+  }
+  const data = body.filter((r) => r.length > 1);
+  const nParts = new Set(data.map((r) => r[0])).size;
+  const nUnits = data.reduce((a, r) => a + Number(r[2] || 0), 0);
+  return { name: main.name, nParts,
+    rows: [[`${main.name} – ${t('parts list')}`], [`${t('Total parts')}: ${nParts} | ${t('Total stock units')}: ${nUnits}`], EXPORT_HEAD, ...body],
+    kinds: ['title', '', 'head', ...kinds], widths: EXPORT_WIDTHS, freezeRow: 3, textCols: [8] };
+}
 function exportPanel(formEl) {
+  const mains = mainCats();
   formEl.innerHTML = `<div class="panel"><h2>⬇ ${t('Download my parts list')}</h2>
-    <p class="note">${t('Same layout as your sheet, with the app\'s IDs, so you can edit it and import it again. One file per main category (one tab each). Quantity is the stock now (new only; used stock is not included).')}</p>
-    <label>${t('Main category')}<select name="cat">${mainCats().map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select></label>
-    <div class="actions"><button type="button" class="ybox small" data-act="go">${t('Download')}</button><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div>
-    <p class="note">${t('Google Sheets: File → Import → Upload, then "Insert new sheet(s)". The colours and bold text of your own sheet are not in the file, only the data.')}</p></div>`;
+    <p class="note">${t('Same layout as your sheet, with the app\'s IDs, so you can edit it and import it again. One tab per main category. Quantity is the stock now (new only; used stock is not included).')}</p>
+    <div class="actions"><button type="button" class="ybox small" data-act="xlsx">⬇ ${t('Download all (Excel .xlsx)')}</button></div>
+    <p class="note">${t('Google Sheets: open drive.google.com, upload the file, then open it (or File → Import → Upload → "Replace spreadsheet"). Your own colours and bold text are not kept: the file has the app\'s own simple styling.')}</p>
+    <details><summary>${t('One main category as CSV')}</summary>
+    <label>${t('Main category')}<select name="cat">${mains.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select></label>
+    <div class="actions"><button type="button" class="btn-plain" data-act="csv">${t('Download CSV')}</button></div></details>
+    <div class="actions"><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div></div>`;
   formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   formEl.querySelector('[data-act=x]').onclick = () => { formEl.innerHTML = ''; };
-  formEl.querySelector('[data-act=go]').onclick = () => {
+  formEl.querySelector('[data-act=xlsx]').onclick = () => {
+    const sheets = mains.map(partsListSheet);
+    if (!sheets.length) return toast(t('No categories yet'));
+    fileDownload(XLSX.write(sheets), `parts-list-${todayIso()}.xlsx`);
+    toast(t('Downloaded'));
+  };
+  formEl.querySelector('[data-act=csv]').onclick = () => {
     const main = catById(formEl.querySelector('[name=cat]').value);
-    const num = (p) => (p === null || p === undefined ? '' : (p / 100).toFixed(2));
-    const rowsFor = (p) => {
-      const vs = p.variants.filter((v) => !v.deleted && !v.used);
-      return (vs.length ? vs : [{ colour: '', stock: 0, sku: '' }]).map((v) => [p.part_no, p.name, String(v.stock), num(p.cost_pence), num(p.sell_pence), p.order_name || '', p.notes || '', v.colour || '', v.sku]);
-    };
-    const live = PARTS.filter((p) => !p.deleted);
-    const body = [];
-    const own = live.filter((p) => p.category_id === main.id);
-    for (const p of own) body.push(...rowsFor(p));
-    for (const sub of subCats(main.id)) {
-      const ps = live.filter((p) => p.category_id === sub.id);
-      if (!ps.length) continue;
-      body.push([sub.name.toUpperCase()]);
-      for (const p of ps) body.push(...rowsFor(p));
-    }
-    const nParts = new Set(body.filter((r) => r.length > 1).map((r) => r[0])).size;
-    const nUnits = body.filter((r) => r.length > 1).reduce((a, r) => a + Number(r[2] || 0), 0);
-    const head = [`${main.name} – ${t('parts list')}`];
-    const rows = [[`${t('Total parts')}: ${nParts} | ${t('Total stock units')}: ${nUnits}`], ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Colour', 'SKU'], ...body];
-    csvDownload(`${main.name.replace(/[^\w\- ]+/g, '').trim() || 'parts'}-parts-list-${todayIso()}`, head, rows);
+    if (!main) return;
+    const sh = partsListSheet(main);
+    csvDownload(`${main.name.replace(/[^\w\- ]+/g, '').trim() || 'parts'}-parts-list-${todayIso()}`, sh.rows[0], sh.rows.slice(1));
     toast(t('Downloaded'));
   };
 }
@@ -895,9 +982,20 @@ function importCheck(res, done, out) {
     const sheetQty = res.updates.some((u) => units(u.g) > 0);
     const colourText = (g) => g.rows.map((v) => `${v.colour || t('no colour')}: ${v.opening_qty}`).join(', ');
     body.innerHTML = `
+      ${res.newMains.length ? `<div class="info"><h3>📂 ${t('New main categories: one for each tab')}</h3>
+        <p class="note">${t('These tabs have no main category with the same name. Change the name to put a tab into a main category you already have. A number range is optional.')}</p>
+        ${res.newMains.map((m) => `<div class="sub-edit" data-main="${esc(m.key)}">
+          <p><b>${t('Tab')}: ${esc(m.tab)}</b></p>
+          <label class="tick-row"><input type="checkbox" data-f="use" ${m.skip ? '' : 'checked'}><span>${t('Import this tab')}</span></label>
+          <label>${t('Name')}<input type="text" maxlength="80" data-f="name" value="${esc(m.name)}"></label>
+          <label>${t('From')}<input type="number" inputmode="numeric" data-f="from" value="${m.range_from ?? ''}"></label>
+          <label>${t('To')}<input type="number" inputmode="numeric" data-f="to" value="${m.range_to ?? ''}"></label>
+          ${m.rangeError ? `<p class="neg">${esc(m.rangeError)}</p>` : ''}
+          ${m.skip ? '' : `<small class="note">${t('{n} parts go here', { n: add.filter((g) => g.chosen === m).length })}</small>`}</div>`).join('')}
+        <div class="actions"><button type="button" class="ybox small white" data-act="subs">${t('Update IDs')}</button></div></div>` : ''}
       ${res.subsShown.length ? `<div class="info"><h3>📁 ${t('New sub-categories: check before they are made')}</h3>
-        <p class="note">${t('Inside {m}. Change the name or number range if you like, then press Update IDs.', { m: esc(catPath(res.subsShown[0].parent_id)) })}</p>
-        ${res.subsShown.map((ns) => `<div class="sub-edit" data-sub="${esc(ns.key)}">
+        <p class="note">${t('Change the name or number range if you like, then press Update IDs.')}</p>
+        ${res.subsShown.map((ns, i) => `${i === 0 || res.subsShown[i - 1].parent_id !== ns.parent_id ? `<h4>${t('Inside {m}', { m: esc(catPath(ns.parent_id)) })}</h4>` : ''}<div class="sub-edit" data-sub="${esc(ns.key)}">
           <label>${t('Name')}<input type="text" maxlength="80" data-f="name" value="${esc(ns.name)}"></label>
           <label>${t('From')}<input type="number" inputmode="numeric" data-f="from" value="${ns.range_from ?? ''}"></label>
           <label>${t('To')}<input type="number" inputmode="numeric" data-f="to" value="${ns.range_to ?? ''}"></label>
@@ -915,15 +1013,15 @@ function importCheck(res, done, out) {
       ${sheetQty ? `<label class="tick-row"><input type="checkbox" data-addqty ${addQty ? 'checked' : ''}><span>${t("Also add the sheet's quantities to stock for parts already in the app")} <small class="note">(${t('usually leave this off')})</small></span></label>` : ''}
       ${res.fixed.length ? `<div class="info ok"><h3>✅ ${t('Fixed for you')}</h3><ul>${res.fixed.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       ${res.choices.length ? `<div class="info"><h3>⚠ ${t('Your choice: names already used')}</h3>
-        ${res.choices.map((c, i) => `<div class="dup-row"><p><b>${t('Row {r}', { r: c.g.lines.join(', ') })}: ${esc(c.g.name)}</b> <small class="note">(${esc(colourText(c.g))})</small><br>
-          <small>${c.existing ? t('Already in the app as {x}', { x: `${esc(c.existing.part_no)} · ${esc(c.existing.name)}${c.existing.deleted ? ' (' + t('archived') + ')' : ''}` }) : t('Same name as row {r} in this file', { r: c.twinLine })}</small></p>
+        ${res.choices.map((c, i) => `<div class="dup-row"><p><b>${esc(rowLbl(c.g.tab, c.g.lines.join(', ')))}: ${esc(c.g.name)}</b> <small class="note">(${esc(colourText(c.g))})</small><br>
+          <small>${c.existing ? t('Already in the app as {x}', { x: `${esc(c.existing.part_no)} · ${esc(c.existing.name)}${c.existing.deleted ? ' (' + t('archived') + ')' : ''}` }) : t('Same name as {r} in this file', { r: esc(c.twin) })}</small></p>
           <div class="toggles">
             <button type="button" class="tgl small-tgl" data-dup="${i}" data-v="skip" aria-pressed="${c.choice === 'skip'}">${t('Skip')}</button>
             ${c.canAdd ? `<button type="button" class="tgl small-tgl" data-dup="${i}" data-v="add" aria-pressed="${c.choice === 'add'}">${t('Add as a new part anyway')}</button>` : ''}
             ${c.canTopUp ? `<button type="button" class="tgl small-tgl" data-dup="${i}" data-v="topup" aria-pressed="${c.choice === 'topup'}">${t('Add the quantity to {x}', { x: esc(c.existing.part_no) })}</button>` : ''}
           </div></div>`).join('')}</div>` : ''}
       ${res.bad.length ? `<div class="info bad-box"><h3>❌ ${t("Can't be guessed: these rows will be skipped")}</h3>
-        <ul>${res.bad.slice(0, 60).map((b) => `<li>${t('Row {r}', { r: b.line })}: ${esc(b.why)}</li>`).join('')}</ul>${res.bad.length > 60 ? `<p>${t('…and {n} more', { n: res.bad.length - 60 })}</p>` : ''}
+        <ul>${res.bad.slice(0, 60).map((b) => `<li>${esc(rowLbl(b.tab, b.line))}: ${esc(b.why)}</li>`).join('')}</ul>${res.bad.length > 60 ? `<p>${t('…and {n} more', { n: res.bad.length - 60 })}</p>` : ''}
         <p><button type="button" class="btn-plain" data-act="bad-csv">⬇ ${t('Download the skipped rows')}</button> <small class="note">${t('Fix them in Excel and import that file again.')}</small></p></div>` : ''}
       ${add.length ? `<details><summary>${t('Show what will be added')}</summary><table class="vt"><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Category')}</th><th>${t('Colour')}</th><th class="num">${t('Qty')}</th></tr></thead>
         <tbody>${add.slice(0, 300).map((g) => g.rows.map((v, i) => `<tr><td>${i ? '' : esc(g.part_no || t('new ID'))}</td><td>${i ? '' : esc(g.name)}</td><td>${i ? '' : esc(g.newSub ? `${catPath(g.newSub.parent_id)} › ${g.newSub.name} (${t('new')})` : catPath(g.category_id))}</td><td>${esc(v.colour || '–')}</td><td class="num">${v.opening_qty}</td></tr>`).join('')).join('')}</tbody></table></details>` : ''}
@@ -945,13 +1043,17 @@ function importCheck(res, done, out) {
       const v = (f) => el.querySelector(`[data-f=${f}]`).value.trim();
       o[el.dataset.sub] = { name: v('name'), from: v('from'), to: v('to') };
     });
+    modal.querySelectorAll('[data-main]').forEach((el) => {
+      const v = (f) => el.querySelector(`[data-f=${f}]`).value.trim();
+      o[el.dataset.main] = { name: v('name'), from: v('from'), to: v('to'), skip: !el.querySelector('[data-f=use]').checked };
+    });
     return o;
   };
-  const subsChanged = () => res.subsShown.some((ns) => { const o = subInputs()[ns.key]; return o && (o.name !== ns.name || o.from !== String(ns.range_from ?? '') || o.to !== String(ns.range_to ?? '')); });
+  const subsChanged = () => [...res.subsShown, ...res.newMains].some((ns) => { const o = subInputs()[ns.key]; return o && (o.name !== ns.name || o.from !== String(ns.range_from ?? '') || o.to !== String(ns.range_to ?? '') || !!o.skip !== !!ns.skip); });
   modal.addEventListener('click', async (ev) => {
     if (ev.target.closest('[data-act=subs]') || (ev.target.closest('[data-act=go]') && subsChanged())) {
       const o = subInputs();
-      for (const k of Object.keys(o)) if (!o[k].name) return toast(t('Enter a name for each new sub-category'));
+      for (const k of Object.keys(o)) if (!o[k].name) return toast(t('Enter a name for each new category'));
       const goPressed = !!ev.target.closest('[data-act=go]');
       const next = res.rerun(o);
       next.rerun = res.rerun;
@@ -964,7 +1066,7 @@ function importCheck(res, done, out) {
     if (d) { res.choices[Number(d.dataset.dup)].choice = d.dataset.v; draw(); return; }
     const act = ev.target.closest('[data-act]')?.dataset.act;
     if (act === 'stop') { close(); out.innerHTML = `<p class="note">${t('Stopped. Nothing was saved.')}</p>`; return; }
-    if (act === 'bad-csv') { csvDownload('skipped-rows', res.head, res.bad.map((b) => b.raw)); return; }
+    if (act === 'bad-csv') { badDownload(res); return; }
     if (act !== 'go') return;
     modal.querySelectorAll('button').forEach((b) => { b.disabled = true; });
     const { add, topUp, change } = plan();
@@ -972,17 +1074,29 @@ function importCheck(res, done, out) {
     for (const g of add) if (g.needsId && !g.part_no) res.assign(g);
     const prog = body.querySelector('[data-prog]');
     let ok = 0; const failed = [];
-    // create the new sub-categories that parts are going into
-    for (const ns of res.newSubs) {
-      if (!add.some((g) => g.newSub === ns) && !change.some((u) => u.g.newSub === ns)) continue;
+    // create the new main categories (Excel tabs) and sub-categories that parts are going into
+    const subNeeded = (ns) => add.some((g) => g.newSub === ns) || change.some((u) => u.g.newSub === ns);
+    for (const m of res.newMains) {
+      if (m.skip || (!add.some((g) => g.chosen === m) && !res.newSubs.some((ns) => ns.parent_id === m.id && subNeeded(ns)))) continue;
       try {
-        const c = await api('categories', { method: 'POST', body: { name: ns.name, parent_id: ns.parent_id, range_from: ns.range_from, range_to: ns.range_to } });
+        const c = await api('categories', { method: 'POST', body: { name: m.name, parent_id: null, range_from: m.range_from, range_to: m.range_to } });
+        m.realId = c.id;
+      } catch (e) { failed.push(`${m.name}: ${e.message}`); }
+    }
+    const realMain = (id) => { const m = res.newMains.find((x) => x.id === id); return m ? m.realId : id; };
+    for (const g of add) if (g.category_id) g.category_id = realMain(g.category_id);
+    for (const ns of res.newSubs) {
+      if (!subNeeded(ns)) continue;
+      if (!realMain(ns.parent_id)) { failed.push(`${ns.name}: ${t('its main category could not be made')}`); continue; }
+      try {
+        const c = await api('categories', { method: 'POST', body: { name: ns.name, parent_id: realMain(ns.parent_id), range_from: ns.range_from, range_to: ns.range_to } });
         ns.id = c.id;
       } catch (e) { failed.push(`${ns.name}: ${e.message}`); }
     }
     for (const g of add) if (g.newSub) g.category_id = g.newSub.id;
     for (const g of add) {
       if (g.newSub && !g.newSub.id) { failed.push(`${g.name}: ${t('its sub-category could not be made')}`); continue; }
+      if (!g.category_id) { failed.push(`${g.name}: ${t('its main category could not be made')}`); continue; }
       if (!g.part_no) { failed.push(`${g.name}: ${t('no free ID left')}`); continue; }
       try { await api('parts', { method: 'POST', body: asPart(g) }); ok++; } catch (e) { failed.push(`${g.part_no} ${g.name}: ${e.message}`); }
       prog.textContent = t('Imported {n} of {m}…', { n: ok + failed.length, m: add.length });
@@ -1027,7 +1141,7 @@ function importCheck(res, done, out) {
       ${failed.length ? `<p class="neg">${esc(t('Not imported:'))}<br>${failed.map(esc).join('<br>')}</p>` : ''}
       ${res.bad.length ? `<p class="note">${t('{n} rows were skipped.', { n: res.bad.length })} <button type="button" class="btn-plain" data-act="bad-csv2">⬇ ${t('Download the skipped rows')}</button></p>` : ''}`;
     const b2 = out.querySelector('[data-act=bad-csv2]');
-    if (b2) b2.onclick = () => csvDownload('skipped-rows', res.head, res.bad.map((b) => b.raw));
+    if (b2) b2.onclick = () => badDownload(res);
     await done();
   });
 }
@@ -1805,6 +1919,13 @@ const PERIODS = [['today', 'Today'], ['week', 'This week'], ['lastweek', 'Last w
 const MOVE_TYPES_UI = [['', 'All types'], ['received', 'Received'], ['sent', 'Sent to shop'], ['adjust', 'Adjustment'], ['count', 'Count'], ['used_in', 'Used stock added'], ['opening', 'Opening stock']];
 const R = { period: 'week', from: '', to: '', type: '', shop: '', top: '', sub: '', cond: 'all', q: '', group: 'part', showParts: false, ostate: 'done' };
 
+function fileDownload(blob, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
 function csvDownload(name, head, rows) {
   // money and quantities go out as plain numbers so Excel can add them up
   const plain = (v) => { const s = String(v ?? ''); const m = s.match(/^(-?)£(\d+\.\d\d)$/); return m ? m[1] + m[2] : /^\+\d+$/.test(s) ? s.slice(1) : s; };
