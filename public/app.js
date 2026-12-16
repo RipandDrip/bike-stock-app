@@ -567,6 +567,7 @@ const IMPORT_COLS = {
   part_no: ['id', 'part id', 'part no', 'part number', 'code'], name: ['name', 'part name', 'description'],
   order_name: ['order name', 'factory name', 'supplier name'], colour: ['colour', 'color', 'cor'],
   qty: ['quantity', 'qty', 'stock', 'quantidade'], cost: ['cost', 'cost price', 'custo'], sell: ['sell', 'sell price', 'price', 'venda'], sku: ['sku'],
+  notes: ['notes', 'note', 'notas', 'comments'],
 };
 function categoryForId(no) {
   const n = Number(no);
@@ -576,25 +577,57 @@ function categoryForId(no) {
 const hasRange = (c) => c && c.range_from !== null && c.range_from !== undefined;
 const inRange = (c, n) => hasRange(c) && Number(n) >= c.range_from && Number(n) <= c.range_to;
 const normName = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
-const IMPORT_HEAD = ['ID', 'Name', 'Colour', 'Quantity', 'Cost', 'Sell', 'Order name', 'SKU'];
+const IMPORT_HEAD = ['ID', 'Name', 'Colour', 'Quantity', 'Cost', 'Sell', 'Order name', 'SKU', 'Notes'];
+// A heading row (e.g. "ELECTRICAL"): only a name, written in capitals
+const isHeading = (name, others) => /[A-Z]/.test(name) && name === name.toUpperCase() && others.every((x) => x === '');
+const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-/&])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+// Free blocks of 100 numbers (not used by any category range or part) for new sub-categories
+function freeBlock(taken, size) {
+  for (let n = 1000; n + size - 1 <= 999999; n += 100) {
+    const to = n + size - 1;
+    if (taken.some(([a, b]) => a <= to && b >= n)) continue;
+    if (PARTS.some((p) => Number(p.part_no) >= n && Number(p.part_no) <= to)) continue;
+    taken.push([n, to]); return [n, to];
+  }
+  return null;
+}
 
 // Reads the CSV rows and sorts everything into: ready to import, fixed for you, your choice (duplicate names), can't be guessed.
 // chosenId: '' = work out the category from each ID; otherwise all rows go into that category.
 function buildImport(rows, chosenId) {
-  const head = rows[0].map((h) => h.trim().toLowerCase());
+  // The column names can be under a title (e.g. row 3): use the first row that has a "Name" column
+  const hi = rows.slice(0, 15).findIndex((r) => r.some((h) => IMPORT_COLS.name.includes(String(h).trim().toLowerCase())));
+  if (hi < 0) return { fatal: t('No "Name" column found') };
+  const head = rows[hi].map((h) => String(h).trim().toLowerCase());
   const col = {};
   for (const [k, names] of Object.entries(IMPORT_COLS)) col[k] = head.findIndex((h) => names.includes(h));
-  if (col.name < 0) return { fatal: t('No "Name" column found') };
   const chosen = chosenId ? catById(chosenId) : null;
+  const chosenMain = chosen && !chosen.parent_id ? chosen : null;
+  const taken = CATS.filter((c) => !c.deleted && hasRange(c)).map((c) => [c.range_from, c.range_to]);
+  const newSubs = new Map(); // normName -> { name, parent_id, range_from, range_to, groups: [] }
+  let section = null;        // heading row in force: { cat } existing sub-category or { sub } new one
+  let headingsIgnored = 0;
   const get = (r, k) => (col[k] >= 0 ? String(r[col[k]] ?? '').trim() : '');
   const bad = [];         // { line, raw, why }
   const fixed = [];       // text lines
   const groups = new Map(); // key -> { part_no, name, rows: [...] }
-  rows.slice(1).forEach((r, i) => {
-    const line = i + 2;
+  rows.slice(hi + 1).forEach((r, i) => {
+    const line = hi + i + 2;
     const no = get(r, 'part_no').replace(/\.0+$/, '');
     const name = get(r, 'name');
     const fail = (why) => bad.push({ line, raw: r, why });
+    // a heading is a row with one filled cell in capitals (merged heading cells land in the first column, so any column counts)
+    const filled = r.map((x) => String(x ?? '').trim()).filter(Boolean);
+    if (filled.length === 1 && !/^\d+$/.test(filled[0]) && isHeading(filled[0], [])) {
+      if (!chosenMain) { headingsIgnored++; return; }
+      const head0 = filled[0];
+      const nn = normName(head0);
+      const sub = subCats(chosenMain.id).find((c) => normName(c.name) === nn);
+      if (sub) { section = { cat: sub }; return; }
+      if (!newSubs.has(nn)) newSubs.set(nn, { name: titleCase(head0), parent_id: chosenMain.id, groups: [], line });
+      section = { sub: newSubs.get(nn) };
+      return;
+    }
     if (!name && !no) return fail(t('missing name and ID'));
     if (no && !/^\d{1,6}$/.test(no)) return fail(t('ID "{x}" is not a number', { x: no }));
     const qtyTxt = get(r, 'qty');
@@ -604,11 +637,13 @@ function buildImport(rows, chosenId) {
     if (cost === undefined) return fail(t('cost "{x}" looks wrong', { x: get(r, 'cost') }));
     if (sell === undefined) return fail(t('sell price "{x}" looks wrong', { x: get(r, 'sell') }));
     // rows with an ID group by ID; rows without one group by name (same name, different colours = one part)
-    const key = no ? 'id:' + no : 'name:' + normName(name);
+    const secKey = section ? (section.cat ? section.cat.id : 'new:' + normName(section.sub.name)) : '';
+    const key = no ? 'id:' + no : 'name:' + secKey + ':' + normName(name);
     let g = groups.get(key);
     if (!g) {
       if (!name) return fail(t('missing name'));
-      g = { key, part_no: no, name, order_name: get(r, 'order_name'), cost_pence: cost, sell_pence: sell, rows: [], lines: [] };
+      g = { key, part_no: no, name, order_name: get(r, 'order_name'), notes: get(r, 'notes'), cost_pence: cost, sell_pence: sell, rows: [], lines: [],
+        section: section ? section.cat || null : null, newSub: section && section.sub ? section.sub : null };
       groups.set(key, g);
     }
     const colour = get(r, 'colour');
@@ -626,9 +661,9 @@ function buildImport(rows, chosenId) {
   const ready = [];
   // numbers inside the chosen category's sub-categories are skipped, so new IDs stay in the chosen category
   const subRanges = chosen ? subCats(chosen.id).filter(hasRange) : [];
-  function nextId() {
-    for (let n = chosen.range_from; n <= chosen.range_to; n++) {
-      if (usedNos.has(String(n)) || subRanges.some((s) => inRange(s, n))) continue;
+  function nextId(c) {
+    for (let n = c.range_from; n <= c.range_to; n++) {
+      if (usedNos.has(String(n)) || (chosen && c.id === chosen.id && subRanges.some((s) => inRange(s, n)))) continue;
       usedNos.add(String(n)); return String(n);
     }
     return null;
@@ -642,12 +677,17 @@ function buildImport(rows, chosenId) {
     if (!existingSameId) {
       if (g.part_no) {
         const auto = categoryForId(g.part_no);
-        if (chosen) {
+        if (g.section && (!hasRange(g.section) || inRange(g.section, g.part_no))) g.category_id = g.section.id;
+        else if (chosen) {
           if (auto && (auto.id === chosen.id || auto.parent_id === chosen.id)) g.category_id = auto.id;
           else if (!hasRange(chosen) || inRange(chosen, g.part_no)) g.category_id = chosen.id;
           else catWhy = t('ID {x} is not in {c} ({r})', { x: g.part_no, c: catPath(chosen.id), r: rangeText(chosen) });
         } else if (auto) g.category_id = auto.id;
         else catWhy = t('no category has a range that includes ID {x}', { x: g.part_no });
+      } else if (g.newSub) { g.needsId = true; }
+      else if (g.section) {
+        if (!hasRange(g.section)) catWhy = t('no ID, and {c} has no number range to take one from', { c: catPath(g.section.id) });
+        else { g.category_id = g.section.id; g.needsId = true; }
       } else if (!chosen) catWhy = t('no ID. Choose a category above and the app will give it one');
       else if (!hasRange(chosen)) catWhy = t('no ID, and {c} has no number range to take one from', { c: catPath(chosen.id) });
       else { g.category_id = chosen.id; g.needsId = true; }
@@ -670,11 +710,19 @@ function buildImport(rows, chosenId) {
     ready.push(g);
   }
   // IDs for rows without one (in file order, after duplicates are known so skipped ones don't use up numbers)
+  // New sub-categories (from heading rows) get a free block of 100 IDs (more if needed)
+  for (const ns of newSubs.values()) {
+    const n = [...groups.values()].filter((g) => g.newSub === ns).length;
+    const block = freeBlock(taken, Math.max(100, Math.ceil(n / 100) * 100));
+    if (block) { ns.range_from = block[0]; ns.range_to = block[1]; }
+  }
   const assign = (g) => {
     if (!g.needsId || g.part_no) return true;
-    const id = nextId();
-    if (!id) { dropGroup(g, t('no free ID left in {c} ({r})', { c: catPath(chosen.id), r: rangeText(chosen) })); return false; }
+    const c = g.newSub || catById(g.category_id);
+    const id = hasRange(c) ? nextId(c) : null;
+    if (!id) { dropGroup(g, g.newSub ? t('no free number block for the new sub-category {c}', { c: g.newSub.name }) : t('no free ID left in {c} ({r})', { c: catPath(c.id), r: rangeText(c) })); return false; }
     g.part_no = id;
+    if (g.newSub) g.newSub.groups.push(g);
     fixed.push(t('Row {r} "{n}" has no ID: it gets {x}', { r: g.lines.join(', '), n: g.name, x: id }));
     return true;
   };
@@ -688,9 +736,12 @@ function buildImport(rows, chosenId) {
     mine.forEach((s) => skus.set(s, g.part_no));
   }
   bad.sort((a, b) => a.line - b.line);
-  return { ready, choices, fixed, bad, assign, head: rows[0] };
+  const subsUsed = [...newSubs.values()].filter((ns) => [...groups.values()].some((g) => g.newSub === ns));
+  for (const ns of subsUsed.reverse()) fixed.unshift(t('New sub-category "{s}" in {m}, with IDs {r}', { s: ns.name, m: catPath(ns.parent_id), r: `${ns.range_from}–${ns.range_to}` }));
+  if (headingsIgnored) fixed.push(t('{n} heading rows (in capitals) were skipped. To use them as sub-categories, choose a main category above.', { n: headingsIgnored }));
+  return { ready, choices, fixed, bad, assign, head: rows[hi], newSubs: [...newSubs.values()] };
 }
-const asPart = (g) => ({ part_no: g.part_no, name: g.name, order_name: g.order_name, category_id: g.category_id, cost_pence: g.cost_pence, sell_pence: g.sell_pence,
+const asPart = (g) => ({ part_no: g.part_no, name: g.name, order_name: g.order_name, notes: g.notes, category_id: g.category_id, cost_pence: g.cost_pence, sell_pence: g.sell_pence,
   variants: g.rows.map((v) => ({ colour: v.colour, sku: v.sku, opening_qty: v.opening_qty })) });
 
 function importPanel(formEl, done) {
@@ -698,7 +749,8 @@ function importPanel(formEl, done) {
     <ol class="note steps">
       <li>${t('In Excel, make sure row 1 has the column names: ID, Name, Quantity, Cost, Sell, Colour (Order name and SKU are optional).')}</li>
       <li>${t('A part with several colours: one row per colour, same ID (or same name if it has no ID yet).')}</li>
-      <li>${t('Click File → Save a copy (or Save As) → choose "CSV UTF-8 (Comma delimited) (*.csv)" → Save.')}</li>
+      <li>${t('Excel: File → Save a copy (or Save As) → "CSV UTF-8 (Comma delimited) (*.csv)" → Save. Google Sheets: open the tab, then File → Download → Comma-separated values (.csv). Each tab is its own file.')}</li>
+      <li>${t('Title rows above the column names are fine. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories inside the main category you choose.')}</li>
       <li>${t('Choose the category (optional), then the .csv file. You get a check before anything is saved.')}</li>
     </ol>
     <p><button type="button" class="btn-plain" data-act="tpl">⬇ ${t('Download a blank template')}</button></p>
@@ -759,7 +811,7 @@ function importCheck(res, done, out) {
         <ul>${res.bad.slice(0, 60).map((b) => `<li>${t('Row {r}', { r: b.line })}: ${esc(b.why)}</li>`).join('')}</ul>${res.bad.length > 60 ? `<p>${t('…and {n} more', { n: res.bad.length - 60 })}</p>` : ''}
         <p><button type="button" class="btn-plain" data-act="bad-csv">⬇ ${t('Download the skipped rows')}</button> <small class="note">${t('Fix them in Excel and import that file again.')}</small></p></div>` : ''}
       ${add.length ? `<details><summary>${t('Show what will be added')}</summary><table class="vt"><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Category')}</th><th>${t('Colour')}</th><th class="num">${t('Qty')}</th></tr></thead>
-        <tbody>${add.slice(0, 300).map((g) => g.rows.map((v, i) => `<tr><td>${i ? '' : esc(g.part_no || t('new ID'))}</td><td>${i ? '' : esc(g.name)}</td><td>${i ? '' : esc(catPath(g.category_id))}</td><td>${esc(v.colour || '–')}</td><td class="num">${v.opening_qty}</td></tr>`).join('')).join('')}</tbody></table></details>` : ''}
+        <tbody>${add.slice(0, 300).map((g) => g.rows.map((v, i) => `<tr><td>${i ? '' : esc(g.part_no || t('new ID'))}</td><td>${i ? '' : esc(g.name)}</td><td>${i ? '' : esc(g.newSub ? `${catPath(g.newSub.parent_id)} › ${g.newSub.name} (${t('new')})` : catPath(g.category_id))}</td><td>${esc(v.colour || '–')}</td><td class="num">${v.opening_qty}</td></tr>`).join('')).join('')}</tbody></table></details>` : ''}
       <p class="note" data-prog></p>
       <div class="actions">${add.length || topUp.length ? `<button type="button" class="ybox small" data-act="go">${t('Proceed')}</button>` : ''}<button type="button" class="btn-plain" data-act="stop">${t('Stop')}</button></div>`;
   }
@@ -777,7 +829,17 @@ function importCheck(res, done, out) {
     for (const g of add) if (g.needsId && !g.part_no) res.assign(g);
     const prog = body.querySelector('[data-prog]');
     let ok = 0; const failed = [];
+    // create the new sub-categories that parts are going into
+    for (const ns of res.newSubs) {
+      if (!add.some((g) => g.newSub === ns)) continue;
+      try {
+        const c = await api('categories', { method: 'POST', body: { name: ns.name, parent_id: ns.parent_id, range_from: ns.range_from, range_to: ns.range_to } });
+        ns.id = c.id;
+      } catch (e) { failed.push(`${ns.name}: ${e.message}`); }
+    }
+    for (const g of add) if (g.newSub) g.category_id = g.newSub.id;
     for (const g of add) {
+      if (g.newSub && !g.newSub.id) { failed.push(`${g.name}: ${t('its sub-category could not be made')}`); continue; }
       if (!g.part_no) { failed.push(`${g.name}: ${t('no free ID left')}`); continue; }
       try { await api('parts', { method: 'POST', body: asPart(g) }); ok++; } catch (e) { failed.push(`${g.part_no} ${g.name}: ${e.message}`); }
       prog.textContent = t('Imported {n} of {m}…', { n: ok + failed.length, m: add.length });

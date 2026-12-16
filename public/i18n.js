@@ -286,6 +286,13 @@ const PT = {
   'Count confirmed: everything matched': 'Contagem confirmada: tudo bateu', 'Checking': 'Conferindo',
   'Matching lines are confirmed now. Differences go to a "To check" list, where you apply them one by one (or all at once).': 'As linhas que batem são confirmadas agora. As diferenças vão para uma lista "A conferir", onde você aplica uma por uma (ou todas de uma vez).',
   'This line has already been checked': 'Esta linha já foi conferida', 'Nothing left to check': 'Não há mais nada a conferir',
+  // sheet import
+  'no free number block for the new sub-category {c}': 'não há bloco de números livre para a nova subcategoria {c}',
+  'New sub-category "{s}" in {m}, with IDs {r}': 'Nova subcategoria "{s}" em {m}, com IDs {r}',
+  '{n} heading rows (in capitals) were skipped. To use them as sub-categories, choose a main category above.': '{n} linha(s) de título (em maiúsculas) foram puladas. Para usá-las como subcategorias, escolha uma categoria principal acima.',
+  'Excel: File → Save a copy (or Save As) → "CSV UTF-8 (Comma delimited) (*.csv)" → Save. Google Sheets: open the tab, then File → Download → Comma-separated values (.csv). Each tab is its own file.': 'Excel: Arquivo → Salvar uma cópia (ou Salvar como) → "CSV UTF-8 (separado por vírgulas) (*.csv)" → Salvar. Planilhas Google: abra a aba e vá em Arquivo → Fazer download → Valores separados por vírgula (.csv). Cada aba é um arquivo.',
+  'Title rows above the column names are fine. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories inside the main category you choose.': 'Linhas de título acima dos nomes das colunas não tem problema. Linhas de título em MAIÚSCULAS (ex.: ELECTRICAL) viram subcategorias dentro da categoria principal escolhida.',
+  'new': 'nova', 'its sub-category could not be made': 'não deu para criar a subcategoria',
 };
 
 // Server messages with names or numbers in them
