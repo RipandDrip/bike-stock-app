@@ -118,7 +118,7 @@ const F = { q: '', top: '', sub: '', cond: 'all', arch: false };
 
 async function pageParts() {
   app.innerHTML = `
-    <div class="page-head"><h1>${t('Parts')}</h1><span class="cat-btns"><button class="btn-plain" id="imp" type="button">📥 ${t('Import from Excel')}</button>
+    <div class="page-head"><h1>${t('Parts')}</h1><span class="cat-btns"><button class="btn-plain" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="btn-plain" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
       <button class="ybox small" id="add" type="button">+ ${t('New part')}</button></span></div>
     <input id="q" type="search" placeholder="${esc(t('Search: name, order name, Part ID or SKU'))}" value="${esc(F.q)}" style="margin-bottom:14px">
     <div id="filters"></div>
@@ -132,9 +132,11 @@ async function pageParts() {
     listEl.innerHTML = `<li class="empty">${t('Start by adding your categories.')} <a href="#/categories">${t('Go to Categories')}</a></li>`;
     document.getElementById('add').hidden = true;
     document.getElementById('imp').hidden = true;
+    document.getElementById('exp').hidden = true;
     return;
   }
   document.getElementById('imp').onclick = () => importPanel(formEl, async () => { await loadParts(); render(); });
+  document.getElementById('exp').onclick = () => exportPanel(formEl);
   document.getElementById('add').onclick = () => openPartForm(formEl, null, async () => { await loadParts(); render(); });
   const q = document.getElementById('q');
   q.addEventListener('input', () => { F.q = q.value; render(); });
@@ -659,6 +661,36 @@ function buildImport(rows, chosenId) {
   for (const p of PARTS) if (!appByName.has(normName(p.name))) appByName.set(normName(p.name), p);
   const choices = []; // duplicate names: { g, existing, canAdd, canTopUp, choice }
   const ready = [];
+  const updates = []; // parts already in the app that the sheet changes: { g, p, fields, newColours, apply }
+  let unchanged = 0;
+  const live = (p) => !p.deleted;
+  // which existing part is this row? by ID, else by name in the same sub-category (or the chosen category)
+  function findMatch(g) {
+    if (g.part_no) return byNo.get(g.part_no) || null;
+    if (g.newSub) return null;
+    const nn = normName(g.name);
+    const scope = g.section ? [g.section.id] : chosen ? [chosen.id, ...subCats(chosen.id).map((c) => c.id)] : null;
+    const hits = PARTS.filter((p) => live(p) && normName(p.name) === nn && (!scope || scope.includes(p.category_id)));
+    return hits.length === 1 ? hits[0] : null;
+  }
+  function changesFor(g, p) {
+    const f = [];
+    const add = (key, label, from, to, show = (x) => x) => f.push({ key, label, from, to, text: `${t(label)}: ${show(from) || '–'} → ${show(to) || '–'}` });
+    if (g.part_no && normName(p.name) !== normName(g.name)) add('name', 'Name', p.name, g.name);
+    if (g.cost_pence !== null && g.cost_pence !== p.cost_pence) add('cost_pence', 'Cost price', p.cost_pence, g.cost_pence, (x) => (x === null || x === undefined ? '' : money(x)));
+    if (g.sell_pence !== null && g.sell_pence !== p.sell_pence) add('sell_pence', 'Sell price', p.sell_pence, g.sell_pence, (x) => (x === null || x === undefined ? '' : money(x)));
+    if (g.order_name && g.order_name !== (p.order_name || '')) add('order_name', 'Order name', p.order_name, g.order_name);
+    if (g.notes && g.notes !== (p.notes || '')) add('notes', 'Notes', p.notes, g.notes);
+    if (g.section && g.section.id !== p.category_id) add('category_id', 'Category', catPath(p.category_id), catPath(g.section.id));
+    else if (g.newSub) add('category_id', 'Category', catPath(p.category_id), `${catPath(g.newSub.parent_id)} › ${g.newSub.name} (${t('new')})`);
+    const liveV = p.variants.filter((v) => !v.deleted && !v.used);
+    const hasColours = liveV.some((v) => v.colour);
+    const newColours = g.rows.map((r) => r.colour).filter((c) => c && !liveV.some((v) => String(v.colour || '').toLowerCase() === c.toLowerCase()));
+    let colourNote = null;
+    if (newColours.length && !hasColours) { colourNote = t('has no colours in the app yet, so new colours were not added. Edit the part to add them.'); newColours.length = 0; }
+    if (newColours.length) f.push({ key: 'colours', text: t('New colours: {c}', { c: newColours.join(', ') }) });
+    return { fields: f, newColours, colourNote };
+  }
   // numbers inside the chosen category's sub-categories are skipped, so new IDs stay in the chosen category
   const subRanges = chosen ? subCats(chosen.id).filter(hasRange) : [];
   function nextId(c) {
@@ -670,8 +702,20 @@ function buildImport(rows, chosenId) {
   }
   const seenInFile = new Map();
   for (const g of [...groups.values()]) {
-    const existingSameId = g.part_no ? byNo.get(g.part_no) : null;
-    if (existingSameId && normName(existingSameId.name) !== normName(g.name)) { dropGroup(g, t('ID {x} is already used by "{n}"', { x: g.part_no, n: existingSameId.name })); continue; }
+    // already in the app: show what the sheet changes (stock is not changed by a re-upload)
+    const match = findMatch(g);
+    if (match) {
+      if (match.deleted) { dropGroup(g, t('ID {x} is an archived part. Restore it first.', { x: g.part_no })); continue; }
+      seenInFile.set(normName(g.name), g);
+      if (g.newSub) g.newSub.used = true;
+      const ch = changesFor(g, match);
+      if (ch.colourNote) bad.push({ line: g.lines[0], raw: g.rows[0].raw, why: `${match.part_no} ${match.name} ${ch.colourNote}` });
+      if (ch.fields.length) updates.push({ g, p: match, ...ch, apply: true });
+      else { unchanged++; updates.push({ g, p: match, fields: [], newColours: [], same: true }); }
+      groups.delete(g.key);
+      continue;
+    }
+    const existingSameId = null;
     // category (worked out now, used only if the part is really added)
     let catWhy = null;
     if (!existingSameId) {
@@ -707,6 +751,7 @@ function buildImport(rows, chosenId) {
       continue;
     }
     if (catWhy) { dropGroup(g, catWhy); continue; }
+    g.include = true;
     ready.push(g);
   }
   // IDs for rows without one (in file order, after duplicates are known so skipped ones don't use up numbers)
@@ -736,10 +781,10 @@ function buildImport(rows, chosenId) {
     mine.forEach((s) => skus.set(s, g.part_no));
   }
   bad.sort((a, b) => a.line - b.line);
-  const subsUsed = [...newSubs.values()].filter((ns) => [...groups.values()].some((g) => g.newSub === ns));
+  const subsUsed = [...newSubs.values()].filter((ns) => ns.used || [...groups.values()].some((g) => g.newSub === ns));
   for (const ns of subsUsed.reverse()) fixed.unshift(t('New sub-category "{s}" in {m}, with IDs {r}', { s: ns.name, m: catPath(ns.parent_id), r: `${ns.range_from}–${ns.range_to}` }));
   if (headingsIgnored) fixed.push(t('{n} heading rows (in capitals) were skipped. To use them as sub-categories, choose a main category above.', { n: headingsIgnored }));
-  return { ready, choices, fixed, bad, assign, head: rows[hi], newSubs: [...newSubs.values()] };
+  return { ready, choices, fixed, bad, assign, head: rows[hi], newSubs: [...newSubs.values()], updates, unchanged };
 }
 const asPart = (g) => ({ part_no: g.part_no, name: g.name, order_name: g.order_name, notes: g.notes, category_id: g.category_id, cost_pence: g.cost_pence, sell_pence: g.sell_pence,
   variants: g.rows.map((v) => ({ colour: v.colour, sku: v.sku, opening_qty: v.opening_qty })) });
@@ -778,6 +823,41 @@ function importPanel(formEl, done) {
   };
 }
 
+// Download the parts list in the same layout as the import sheet (title, totals, column names, CAPITALS heading per sub-category)
+function exportPanel(formEl) {
+  formEl.innerHTML = `<div class="panel"><h2>⬇ ${t('Download my parts list')}</h2>
+    <p class="note">${t('Same layout as your sheet, with the app\'s IDs, so you can edit it and import it again. One file per main category (one tab each). Quantity is the stock now (new only; used stock is not included).')}</p>
+    <label>${t('Main category')}<select name="cat">${mainCats().map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select></label>
+    <div class="actions"><button type="button" class="ybox small" data-act="go">${t('Download')}</button><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div>
+    <p class="note">${t('Google Sheets: File → Import → Upload, then "Insert new sheet(s)". The colours and bold text of your own sheet are not in the file, only the data.')}</p></div>`;
+  formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  formEl.querySelector('[data-act=x]').onclick = () => { formEl.innerHTML = ''; };
+  formEl.querySelector('[data-act=go]').onclick = () => {
+    const main = catById(formEl.querySelector('[name=cat]').value);
+    const num = (p) => (p === null || p === undefined ? '' : (p / 100).toFixed(2));
+    const rowsFor = (p) => {
+      const vs = p.variants.filter((v) => !v.deleted && !v.used);
+      return (vs.length ? vs : [{ colour: '', stock: 0, sku: '' }]).map((v) => [p.part_no, p.name, String(v.stock), num(p.cost_pence), num(p.sell_pence), p.order_name || '', p.notes || '', v.colour || '', v.sku]);
+    };
+    const live = PARTS.filter((p) => !p.deleted);
+    const body = [];
+    const own = live.filter((p) => p.category_id === main.id);
+    for (const p of own) body.push(...rowsFor(p));
+    for (const sub of subCats(main.id)) {
+      const ps = live.filter((p) => p.category_id === sub.id);
+      if (!ps.length) continue;
+      body.push([sub.name.toUpperCase()]);
+      for (const p of ps) body.push(...rowsFor(p));
+    }
+    const nParts = new Set(body.filter((r) => r.length > 1).map((r) => r[0])).size;
+    const nUnits = body.filter((r) => r.length > 1).reduce((a, r) => a + Number(r[2] || 0), 0);
+    const head = [`${main.name} – ${t('parts list')}`];
+    const rows = [[`${t('Total parts')}: ${nParts} | ${t('Total stock units')}: ${nUnits}`], ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Colour', 'SKU'], ...body];
+    csvDownload(`${main.name.replace(/[^\w\- ]+/g, '').trim() || 'parts'}-parts-list-${todayIso()}`, head, rows);
+    toast(t('Downloaded'));
+  };
+}
+
 // The check popup: fixed for you / your choice / can't be guessed → Proceed or Stop
 function importCheck(res, done, out) {
   const modal = document.createElement('div');
@@ -788,16 +868,28 @@ function importCheck(res, done, out) {
   const body = modal.querySelector('[data-body]');
   const close = () => { modal.remove(); document.body.classList.remove('modal-open'); };
   const units = (g) => g.rows.reduce((a, v) => a + v.opening_qty, 0);
+  let addQty = false;
+  const upd = res.updates.filter((u) => !u.same);
   function plan() {
-    const add = [...res.ready, ...res.choices.filter((c) => c.choice === 'add').map((c) => c.g)];
+    const add = [...res.ready.filter((g) => g.include), ...res.choices.filter((c) => c.choice === 'add').map((c) => c.g)];
     const topUp = res.choices.filter((c) => c.choice === 'topup');
-    return { add, topUp };
+    const change = upd.filter((u) => u.apply);
+    return { add, topUp, change };
   }
   function draw() {
-    const { add, topUp } = plan();
+    const { add, topUp, change } = plan();
+    const sheetQty = res.updates.some((u) => units(u.g) > 0);
     const colourText = (g) => g.rows.map((v) => `${v.colour || t('no colour')}: ${v.opening_qty}`).join(', ');
     body.innerHTML = `
-      <p class="check">${t('{n} new parts to add', { n: add.length })}${topUp.length ? ' · ' + t('{n} existing parts get more stock', { n: topUp.length }) : ''}${res.bad.length ? ' · ' + t('{n} rows skipped', { n: res.bad.length }) : ''}</p>
+      <p class="check">${t('{n} new parts to add', { n: add.length })}${change.length ? ' · ' + t('{n} parts to update', { n: change.length }) : ''}${res.unchanged ? ' · ' + t('{n} unchanged', { n: res.unchanged }) : ''}${topUp.length ? ' · ' + t('{n} existing parts get more stock', { n: topUp.length }) : ''}${res.bad.length ? ' · ' + t('{n} rows skipped', { n: res.bad.length }) : ''}</p>
+      ${upd.length ? `<div class="info"><h3>✏️ ${t('Changes to parts already in the app')}</h3>
+        <p class="note">${t('Blank cells in the sheet never clear what is in the app. Stock is not changed by a re-upload.')}</p>
+        ${upd.map((u, i) => `<label class="tick-row"><input type="checkbox" data-upd="${i}" ${u.apply ? 'checked' : ''}>
+          <span><b>${esc(u.p.part_no)} · ${esc(u.p.name)}</b><br>${u.fields.map((f) => `<small>${esc(f.text)}</small>`).join('<br>')}</span></label>`).join('')}</div>` : ''}
+      ${res.ready.length ? `<div class="info ok"><h3>🆕 ${t('New parts')}</h3>
+        ${res.ready.map((g, i) => `<label class="tick-row"><input type="checkbox" data-new="${i}" ${g.include ? 'checked' : ''}>
+          <span><b>${esc(g.part_no || t('new ID'))} · ${esc(g.name)}</b> <small class="note">${esc(g.newSub ? `${g.newSub.name} (${t('new')})` : catPath(g.category_id))} · ${esc(colourText(g))}</small></span></label>`).join('')}</div>` : ''}
+      ${sheetQty ? `<label class="tick-row"><input type="checkbox" data-addqty ${addQty ? 'checked' : ''}><span>${t("Also add the sheet's quantities to stock for parts already in the app")} <small class="note">(${t('usually leave this off')})</small></span></label>` : ''}
       ${res.fixed.length ? `<div class="info ok"><h3>✅ ${t('Fixed for you')}</h3><ul>${res.fixed.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       ${res.choices.length ? `<div class="info"><h3>⚠ ${t('Your choice: names already used')}</h3>
         ${res.choices.map((c, i) => `<div class="dup-row"><p><b>${t('Row {r}', { r: c.g.lines.join(', ') })}: ${esc(c.g.name)}</b> <small class="note">(${esc(colourText(c.g))})</small><br>
@@ -813,9 +905,17 @@ function importCheck(res, done, out) {
       ${add.length ? `<details><summary>${t('Show what will be added')}</summary><table class="vt"><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Category')}</th><th>${t('Colour')}</th><th class="num">${t('Qty')}</th></tr></thead>
         <tbody>${add.slice(0, 300).map((g) => g.rows.map((v, i) => `<tr><td>${i ? '' : esc(g.part_no || t('new ID'))}</td><td>${i ? '' : esc(g.name)}</td><td>${i ? '' : esc(g.newSub ? `${catPath(g.newSub.parent_id)} › ${g.newSub.name} (${t('new')})` : catPath(g.category_id))}</td><td>${esc(v.colour || '–')}</td><td class="num">${v.opening_qty}</td></tr>`).join('')).join('')}</tbody></table></details>` : ''}
       <p class="note" data-prog></p>
-      <div class="actions">${add.length || topUp.length ? `<button type="button" class="ybox small" data-act="go">${t('Proceed')}</button>` : ''}<button type="button" class="btn-plain" data-act="stop">${t('Stop')}</button></div>`;
+      <div class="actions">${add.length || topUp.length || change.length || addQty ? `<button type="button" class="ybox small" data-act="go">${t('Proceed')}</button>` : ''}<button type="button" class="btn-plain" data-act="stop">${t('Stop')}</button></div>`;
   }
   draw();
+  modal.addEventListener('change', (ev) => {
+    const x = ev.target;
+    if (x.dataset.upd !== undefined) upd[Number(x.dataset.upd)].apply = x.checked;
+    else if (x.dataset.new !== undefined) res.ready[Number(x.dataset.new)].include = x.checked;
+    else if (x.hasAttribute('data-addqty')) addQty = x.checked;
+    else return;
+    const y = modal.scrollTop; draw(); modal.scrollTop = y;
+  });
   modal.addEventListener('click', async (ev) => {
     const d = ev.target.closest('[data-dup]');
     if (d) { res.choices[Number(d.dataset.dup)].choice = d.dataset.v; draw(); return; }
@@ -824,14 +924,14 @@ function importCheck(res, done, out) {
     if (act === 'bad-csv') { csvDownload('skipped-rows', res.head, res.bad.map((b) => b.raw)); return; }
     if (act !== 'go') return;
     modal.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-    const { add, topUp } = plan();
+    const { add, topUp, change } = plan();
     // rows chosen "add anyway" without an ID get theirs now
     for (const g of add) if (g.needsId && !g.part_no) res.assign(g);
     const prog = body.querySelector('[data-prog]');
     let ok = 0; const failed = [];
     // create the new sub-categories that parts are going into
     for (const ns of res.newSubs) {
-      if (!add.some((g) => g.newSub === ns)) continue;
+      if (!add.some((g) => g.newSub === ns) && !change.some((u) => u.g.newSub === ns)) continue;
       try {
         const c = await api('categories', { method: 'POST', body: { name: ns.name, parent_id: ns.parent_id, range_from: ns.range_from, range_to: ns.range_to } });
         ns.id = c.id;
@@ -844,12 +944,34 @@ function importCheck(res, done, out) {
       try { await api('parts', { method: 'POST', body: asPart(g) }); ok++; } catch (e) { failed.push(`${g.part_no} ${g.name}: ${e.message}`); }
       prog.textContent = t('Imported {n} of {m}…', { n: ok + failed.length, m: add.length });
     }
+    let updated = 0;
+    for (const u of change) {
+      const p = u.p, body = { part_no: p.part_no, name: p.name, order_name: p.order_name, category_id: p.category_id, cost_pence: p.cost_pence, sell_pence: p.sell_pence, notes: p.notes };
+      for (const f of u.fields) if (f.key !== 'colours' && f.key !== 'category_id') body[f.key] = f.to;
+      if (u.fields.some((f) => f.key === 'category_id')) body.category_id = u.g.newSub ? u.g.newSub.id : u.g.section.id;
+      try {
+        if (!body.category_id) throw new Error(t('its sub-category could not be made'));
+        if (u.fields.some((f) => f.key !== 'colours')) await api(`parts/${p.id}`, { method: 'PUT', body });
+        for (const c of u.newColours) await api(`parts/${p.id}/variants`, { method: 'POST', body: { colour: c } });
+        updated++;
+      } catch (e) { failed.push(`${p.part_no} ${p.name}: ${e.message}`); }
+      prog.textContent = t('Updated {n} of {m}…', { n: updated, m: change.length });
+    }
+    // optional: the sheet's quantities for parts already in the app are added as "found" stock
+    if (addQty) {
+      if (change.some((u) => u.newColours.length)) await loadParts();
+      for (const u of res.updates) {
+        const fresh = PARTS.find((x) => x.id === u.p.id) || u.p;
+        topUp.push({ g: u.g, existing: fresh });
+      }
+    }
     let topped = 0;
     if (topUp.length) {
       const lines = [];
       for (const c of topUp) for (const r of c.g.rows) {
         if (!r.opening_qty) continue;
         const v = c.existing.variants.find((x) => !x.deleted && !x.used && String(x.colour || '').toLowerCase() === r.colour.toLowerCase());
+        if (!v) continue;
         const same = lines.find((l) => l.variant_id === v.id);
         if (same) same.qty += r.opening_qty; else lines.push({ variant_id: v.id, qty: r.opening_qty });
       }
@@ -858,7 +980,7 @@ function importCheck(res, done, out) {
       }
     }
     close();
-    out.innerHTML = `<p class="check">${esc(t('Done: {n} parts imported.', { n: ok }))}${topped ? ' ' + esc(t('{u} units added to existing parts.', { u: topped })) : ''}</p>
+    out.innerHTML = `<p class="check">${esc(t('Done: {n} parts imported.', { n: ok }))}${updated ? ' ' + esc(t('{n} parts updated.', { n: updated })) : ''}${topped ? ' ' + esc(t('{u} units added to existing parts.', { u: topped })) : ''}</p>
       ${failed.length ? `<p class="neg">${esc(t('Not imported:'))}<br>${failed.map(esc).join('<br>')}</p>` : ''}
       ${res.bad.length ? `<p class="note">${t('{n} rows were skipped.', { n: res.bad.length })} <button type="button" class="btn-plain" data-act="bad-csv2">⬇ ${t('Download the skipped rows')}</button></p>` : ''}`;
     const b2 = out.querySelector('[data-act=bad-csv2]');

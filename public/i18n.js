@@ -293,6 +293,18 @@ const PT = {
   'Excel: File → Save a copy (or Save As) → "CSV UTF-8 (Comma delimited) (*.csv)" → Save. Google Sheets: open the tab, then File → Download → Comma-separated values (.csv). Each tab is its own file.': 'Excel: Arquivo → Salvar uma cópia (ou Salvar como) → "CSV UTF-8 (separado por vírgulas) (*.csv)" → Salvar. Planilhas Google: abra a aba e vá em Arquivo → Fazer download → Valores separados por vírgula (.csv). Cada aba é um arquivo.',
   'Title rows above the column names are fine. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories inside the main category you choose.': 'Linhas de título acima dos nomes das colunas não tem problema. Linhas de título em MAIÚSCULAS (ex.: ELECTRICAL) viram subcategorias dentro da categoria principal escolhida.',
   'new': 'nova', 'its sub-category could not be made': 'não deu para criar a subcategoria',
+  // re-upload and export
+  'Download my parts list': 'Baixar minha lista de peças',
+  'has no colours in the app yet, so new colours were not added. Edit the part to add them.': 'ainda não tem cores no app, então as cores novas não foram adicionadas. Edite a peça para adicioná-las.',
+  'New colours: {c}': 'Cores novas: {c}', 'ID {x} is an archived part. Restore it first.': 'O ID {x} é uma peça arquivada. Restaure-a primeiro.',
+  "Same layout as your sheet, with the app's IDs, so you can edit it and import it again. One file per main category (one tab each). Quantity is the stock now (new only; used stock is not included).": 'Mesmo formato da sua planilha, com os IDs do app, para você editar e importar de novo. Um arquivo por categoria principal (uma aba cada). Quantidade é o estoque atual (só novas; usadas não entram).',
+  'Download': 'Baixar',
+  'Google Sheets: File → Import → Upload, then "Insert new sheet(s)". The colours and bold text of your own sheet are not in the file, only the data.': 'Planilhas Google: Arquivo → Importar → Fazer upload e depois "Inserir nova(s) página(s)". As cores e o negrito da sua planilha não vêm no arquivo, só os dados.',
+  'parts list': 'lista de peças', 'Total parts': 'Total de peças', 'Total stock units': 'Total de unidades em estoque', 'Downloaded': 'Baixado',
+  '{n} parts to update': '{n} peça(s) a atualizar', '{n} unchanged': '{n} sem mudança', 'Changes to parts already in the app': 'Mudanças em peças que já estão no app',
+  'Blank cells in the sheet never clear what is in the app. Stock is not changed by a re-upload.': 'Células em branco na planilha nunca apagam o que está no app. Reenviar não muda o estoque.',
+  'New parts': 'Peças novas', "Also add the sheet's quantities to stock for parts already in the app": 'Também somar as quantidades da planilha ao estoque das peças que já estão no app',
+  'usually leave this off': 'normalmente deixe desligado', 'Updated {n} of {m}…': 'Atualizadas {n} de {m}…', '{n} parts updated.': '{n} peça(s) atualizadas.',
 };
 
 // Server messages with names or numbers in them
