@@ -254,6 +254,27 @@ const PT = {
   'Yes, add to stock': 'Sim, adicionar ao estoque', '{n} lines not counted yet': '{n} linhas ainda não contadas',
   'Type a number for any you can count now. Leave blank to skip: skipped lines keep their stock and their last counted date.': 'Digite um número para as que puder contar agora. Deixe em branco para pular: as linhas puladas mantêm o estoque e a data da última contagem.',
   'Save and continue': 'Salvar e continuar', 'Skip them, continue': 'Pular e continuar', 'Added {u} units across {n} parts': '{u} unidades adicionadas em {n} peça(s)', 'Nothing to add': 'Nada a adicionar',
+  // import check
+  'missing name and ID': 'sem nome e sem ID', 'ID "{x}" is not a number': 'o ID "{x}" não é um número', 'quantity "{x}" is not a whole number': 'a quantidade "{x}" não é um número inteiro',
+  'missing name': 'sem nome', 'listed twice{c}': 'aparece duas vezes{c}', 'same part on several rows, so each row needs a colour': 'a mesma peça em várias linhas, então cada linha precisa de uma cor',
+  'ID {x} is already used by "{n}"': 'o ID {x} já é usado por "{n}"', 'ID {x} is not in {c} ({r})': 'o ID {x} não está em {c} ({r})',
+  'no category has a range that includes ID {x}': 'nenhuma categoria tem uma faixa que inclua o ID {x}',
+  'no ID. Choose a category above and the app will give it one': 'sem ID. Escolha uma categoria acima e o app dá um ID',
+  'no ID, and {c} has no number range to take one from': 'sem ID, e {c} não tem faixa de números para tirar um', 'no free ID left in {c} ({r})': 'não há ID livre em {c} ({r})',
+  'Row {r} "{n}" has no ID: it gets {x}': 'Linha {r} "{n}" está sem ID: recebe {x}', 'SKU {s} is already used': 'o SKU {s} já é usado',
+  'A part with several colours: one row per colour, same ID (or same name if it has no ID yet).': 'Peça com várias cores: uma linha por cor, mesmo ID (ou mesmo nome se ainda não tiver ID).',
+  'Choose the category (optional), then the .csv file. You get a check before anything is saved.': 'Escolha a categoria (opcional) e depois o arquivo .csv. Você confere tudo antes de salvar.',
+  'Download a blank template': 'Baixar modelo em branco', 'Work it out from the IDs': 'Descobrir pelos IDs',
+  'Pick a category to put the whole list there. Rows without an ID then get the next free IDs from its number range.': 'Escolha uma categoria para colocar a lista toda nela. Linhas sem ID recebem os próximos IDs livres da faixa dela.',
+  'The file has no rows under the column names': 'O arquivo não tem linhas abaixo dos nomes das colunas', 'Check before importing': 'Conferir antes de importar',
+  'no colour': 'sem cor', '{n} new parts to add': '{n} peça(s) nova(s) a adicionar', '{n} existing parts get more stock': '{n} peça(s) existente(s) recebem mais estoque',
+  '{n} rows skipped': '{n} linha(s) puladas', 'Fixed for you': 'Corrigido para você', 'Your choice: names already used': 'Sua escolha: nomes já usados', 'Row {r}': 'Linha {r}',
+  'Already in the app as {x}': 'Já está no app como {x}', 'archived': 'arquivada', 'Same name as row {r} in this file': 'Mesmo nome da linha {r} deste arquivo',
+  'Skip': 'Pular', 'Add as a new part anyway': 'Adicionar como peça nova mesmo assim', 'Add the quantity to {x}': 'Somar a quantidade à {x}',
+  "Can't be guessed: these rows will be skipped": 'Não dá para adivinhar: estas linhas serão puladas', 'Download the skipped rows': 'Baixar as linhas puladas',
+  'Fix them in Excel and import that file again.': 'Corrija no Excel e importe esse arquivo de novo.', 'Show what will be added': 'Mostrar o que será adicionado', 'new ID': 'ID novo',
+  'Proceed': 'Continuar', 'Stop': 'Parar', 'Stopped. Nothing was saved.': 'Parado. Nada foi salvo.', 'no free ID left': 'não há ID livre',
+  'Adding to existing parts: {e}': 'Somando às peças existentes: {e}', '{u} units added to existing parts.': '{u} unidades somadas às peças existentes.', '{n} rows were skipped.': '{n} linha(s) foram puladas.',
 };
 
 // Server messages with names or numbers in them

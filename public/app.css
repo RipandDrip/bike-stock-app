@@ -991,3 +991,14 @@ table.rep tfoot td { border-top: 2px solid var(--ink); }
 /* ---------- add found stock, big count differences ---------- */
 tr.big td { background: color-mix(in srgb, #c0271d 12%, transparent); }
 tr.big td.diff { font-weight: 700; }
+
+/* ---------- import check popup ---------- */
+.modal { position: fixed; inset: 0; z-index: 1000; background: rgba(20, 10, 5, .55); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 12px; overflow-y: auto; }
+.modal-box { width: min(760px, 100%); margin: 0; }
+body.modal-open { overflow: hidden; }
+.dup-row { padding: 8px 0; border-bottom: 1px dashed var(--muted); }
+.dup-row:last-child { border-bottom: 0; }
+.dup-row .toggles { margin: 6px 0 0; }
+.info.bad-box { border-left-color: #c0271d; }
+.modal details { margin: 10px 0; }
+.modal summary { cursor: pointer; font-weight: 700; }
