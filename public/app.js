@@ -127,12 +127,15 @@ function pageMenu() {
 }
 
 // ===================== PARTS =====================
-const F = { q: '', top: '', sub: '', cond: 'all', arch: false };
+// top: one main category or '' (all); subs: any number of its sub-categories (none = the whole main category)
+const F = { q: '', top: '', subs: [], arch: false };
 
 async function pageParts() {
   app.innerHTML = `
     <div class="page-head"><h1>${t('Parts')}</h1><span class="cat-btns"><button class="btn-plain" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="btn-plain" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
+      <button class="btn-plain" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
       <button class="ybox small" id="add" type="button">+ ${t('New part')}</button></span></div>
+    <div id="more-row" class="chips" hidden><button type="button" class="chip" id="arch-btn" aria-pressed="${F.arch}">🗄 ${t('Show archived parts')}</button></div>
     <input id="q" type="search" placeholder="${esc(t('Search: name, order name, Part ID or SKU'))}" value="${esc(F.q)}" style="margin-bottom:14px">
     <div id="filters"></div>
     <div id="form"></div>
@@ -151,55 +154,62 @@ async function pageParts() {
   document.getElementById('imp').onclick = () => importPanel(formEl, async () => { await loadParts(); render(); });
   document.getElementById('exp').onclick = () => exportPanel(formEl);
   document.getElementById('add').onclick = () => openPartForm(formEl, null, async () => { await loadParts(); render(); });
+  const moreRow = document.getElementById('more-row');
+  if (F.arch) moreRow.hidden = false;
+  document.getElementById('more').onclick = (ev) => { moreRow.hidden = !moreRow.hidden; ev.currentTarget.setAttribute('aria-expanded', String(!moreRow.hidden)); };
+  document.getElementById('arch-btn').onclick = (ev) => { F.arch = !F.arch; ev.currentTarget.setAttribute('aria-pressed', String(F.arch)); render(); };
   const q = document.getElementById('q');
   q.addEventListener('input', () => { F.q = q.value; render(); });
 
+  // Category buttons. Main: one at a time, tap it again to see everything. Sub-categories: tap to turn on or off, several at once.
   function filtersHtml() {
-    const chip = (key, val, label) => `<button type="button" class="chip" data-f="${key}" data-v="${esc(val)}" aria-pressed="${F[key] === val}">${esc(label)}</button>`;
     const subs = F.top ? subCats(F.top) : [];
-    return `<div class="chips">${chip('top', '', t('All'))}${mainCats().map((c) => chip('top', c.id, c.name)).join('')}</div>
-      ${subs.length ? `<div class="chips">${chip('sub', '', t('All in {x}', { x: catById(F.top).name }))}${subs.map((c) => chip('sub', c.id, c.name)).join('')}</div>` : ''}
-      <div class="chips">${chip('cond', 'all', t('New & used'))}${chip('cond', 'new', t('New only'))}${chip('cond', 'used', t('Used only'))}
-        <button type="button" class="chip" data-f="arch" aria-pressed="${F.arch}">${t('Archived')}</button></div>`;
+    return `<div class="chips">${mainCats().map((c) => `<button type="button" class="chip" data-top="${c.id}" aria-pressed="${F.top === c.id}">${esc(c.name)}</button>`).join('')}</div>
+      ${subs.length ? `<div class="chips sub-chips">${subs.map((c) => `<button type="button" class="chip" data-sub="${c.id}" aria-pressed="${F.subs.includes(c.id)}">${esc(c.name)}</button>`).join('')}</div>` : ''}
+      ${F.arch ? `<p class="note">🗄 ${t('Showing archived parts')} · <button type="button" class="btn-plain" data-arch-off>${t('Back to normal')}</button></p>` : ''}`;
   }
   document.getElementById('filters').onclick = (ev) => {
-    const b = ev.target.closest('[data-f]');
+    const b = ev.target.closest('[data-top],[data-sub],[data-arch-off]');
     if (!b) return;
-    if (b.dataset.f === 'arch') F.arch = !F.arch;
-    else { F[b.dataset.f] = b.dataset.v; if (b.dataset.f === 'top') F.sub = ''; }
+    if (b.hasAttribute('data-arch-off')) { F.arch = false; document.getElementById('arch-btn').setAttribute('aria-pressed', 'false'); }
+    else if (b.dataset.top) { F.top = F.top === b.dataset.top ? '' : b.dataset.top; F.subs = []; }
+    else F.subs = F.subs.includes(b.dataset.sub) ? F.subs.filter((x) => x !== b.dataset.sub) : [...F.subs, b.dataset.sub];
     render();
   };
 
   function matches(p) {
     if (!!p.deleted !== F.arch) return false;
-    if (F.top && topOf(p.category_id) !== F.top) return false;
-    if (F.sub && p.category_id !== F.sub) return false;
     const vs = liveVariants(p);
-    if (F.cond === 'used' && !vs.some((v) => v.used)) return false;
     const s = F.q.trim().toLowerCase();
-    if (s && ![...PSEARCH(p), ...vs.map((v) => v.sku), ...vs.map((v) => v.colour)].some((x) => String(x || '').toLowerCase().includes(s))) return false;
+    // typing a search looks in every category
+    if (s) return [...PSEARCH(p), ...vs.map((v) => v.sku), ...vs.map((v) => v.colour)].some((x) => String(x || '').toLowerCase().includes(s));
+    if (F.top && topOf(p.category_id) !== F.top) return false;
+    if (F.subs.length && !F.subs.includes(p.category_id)) return false;
     return true;
   }
-  const shownVariants = (p) => liveVariants(p).filter((v) => F.cond === 'all' || (F.cond === 'used' ? v.used : !v.used));
 
   function render() {
     document.getElementById('filters').innerHTML = filtersHtml();
     const rows = PARTS.filter(matches);
-    let units = 0, value = 0;
-    for (const p of rows) for (const v of shownVariants(p)) { units += v.stock; value += v.stock * (costOf(p, v) || 0); }
-    document.getElementById('totals').textContent = t('{n} parts · {u} in stock · {v} at cost', { n: rows.length, u: units, v: money(value) });
+    // stock shown is new stock; used stock is shown as its own small tag
+    let units = 0, used = 0, value = 0;
+    for (const p of rows) for (const v of liveVariants(p)) { if (v.used) used += v.stock; else units += v.stock; value += v.stock * (costOf(p, v) || 0); }
+    document.getElementById('totals').textContent = t('{n} parts · {u} in stock · {v} at cost', { n: rows.length, u: units, v: money(value) }) + (used ? ' · ' + t('Used: {n}', { n: used }) : '')
+      + (F.q.trim() && (F.top || F.subs.length) ? ' · ' + t('searching all categories') : '');
     listEl.innerHTML = rows.length ? rows.map((p) => {
-      const vs = shownVariants(p);
-      const newQ = vs.filter((v) => !v.used).reduce((a, v) => a + v.stock, 0);
-      const usedQ = vs.filter((v) => v.used).reduce((a, v) => a + v.stock, 0);
-      const hasUsed = vs.some((v) => v.used);
-      const stockTxt = F.cond === 'used' ? t('Used: {n}', { n: usedQ }) : hasUsed ? t('Stock: {n} new · {u} used', { n: newQ, u: usedQ }) : t('Stock: {n}', { n: newQ });
+      const all = liveVariants(p);
+      const vs = all.filter((v) => !v.used);
+      const newQ = vs.reduce((a, v) => a + v.stock, 0);
+      const usedVs = all.filter((v) => v.used);
+      const usedQ = usedVs.reduce((a, v) => a + v.stock, 0);
+      const stockTxt = t('Stock: {n}', { n: newQ });
+      const usedTag = usedVs.length ? `<span class="badge used-tag">${t('Used: {n}', { n: usedQ })}</span>` : '';
       const thumb = p.photo_id ? `<img class="thumb" src="api/photos/${esc(p.photo_id)}?size=thumb" alt="" loading="lazy">` : '<div class="thumb none"></div>';
-      const neg = vs.some((v) => v.stock < 0);
+      const neg = all.some((v) => v.stock < 0);
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
-          <div class="title">${esc(p.part_no)} · ${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
-          <div class="sub">${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.filter((v) => !v.used).length > 1 ? ' · ' + t('{n} colours', { n: vs.filter((v) => !v.used).length }) : ''}</div>
+          <div class="title">${esc(p.part_no)} · ${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${usedTag}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
+          <div class="sub">${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</div>
         </div></div>
         <div class="details" hidden></div></li>`;
     }).join('') : `<li class="empty">${t('No parts match.')}</li>`;

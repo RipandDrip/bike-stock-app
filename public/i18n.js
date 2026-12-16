@@ -356,6 +356,8 @@ const PT = {
   '{n} translated, {m} to go…': '{n} traduzida(s), faltam {m}…',
   "Today's free translations are used up. Try again tomorrow.": 'As traduções gratuitas de hoje acabaram. Tente de novo amanhã.', 'Translation is not available': 'Tradução indisponível', 'Translation failed': 'A tradução falhou',
   "Could not get today's exchange rate. Type the rate yourself.": 'Não deu para obter a taxa de câmbio de hoje. Digite a taxa você mesmo.', 'Exchange rate looks wrong': 'A taxa de câmbio parece errada', 'Unknown currency': 'Moeda desconhecida',
+  'More': 'Mais', 'Show archived parts': 'Mostrar peças arquivadas', 'Showing archived parts': 'Mostrando peças arquivadas', 'Back to normal': 'Voltar ao normal',
+  'searching all categories': 'buscando em todas as categorias',
   'new': 'nova', 'its sub-category could not be made': 'não deu para criar a subcategoria',
   // re-upload and export
   'Download my parts list': 'Baixar minha lista de peças',
