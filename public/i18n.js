@@ -305,6 +305,12 @@ const PT = {
   'Blank cells in the sheet never clear what is in the app. Stock is not changed by a re-upload.': 'Células em branco na planilha nunca apagam o que está no app. Reenviar não muda o estoque.',
   'New parts': 'Peças novas', "Also add the sheet's quantities to stock for parts already in the app": 'Também somar as quantidades da planilha ao estoque das peças que já estão no app',
   'usually leave this off': 'normalmente deixe desligado', 'Updated {n} of {m}…': 'Atualizadas {n} de {m}…', '{n} parts updated.': '{n} peça(s) atualizadas.',
+  // new sub-category check
+  'That number range overlaps another new sub-category': 'Essa faixa de números se sobrepõe a outra subcategoria nova',
+  'New sub-categories: check before they are made': 'Subcategorias novas: confira antes de criar',
+  'Inside {m}. Change the name or number range if you like, then press Update IDs.': 'Dentro de {m}. Mude o nome ou a faixa de números se quiser e toque em Atualizar IDs.',
+  '{n} parts go here': '{n} peça(s) vão para cá', 'Update IDs': 'Atualizar IDs', 'Enter a name for each new sub-category': 'Digite um nome para cada subcategoria nova',
+  'IDs updated. Check them, then press Proceed again.': 'IDs atualizados. Confira e toque em Continuar de novo.',
 };
 
 // Server messages with names or numbers in them

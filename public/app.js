@@ -596,7 +596,7 @@ function freeBlock(taken, size) {
 
 // Reads the CSV rows and sorts everything into: ready to import, fixed for you, your choice (duplicate names), can't be guessed.
 // chosenId: '' = work out the category from each ID; otherwise all rows go into that category.
-function buildImport(rows, chosenId) {
+function buildImport(rows, chosenId, subOverrides = {}) {
   // The column names can be under a title (e.g. row 3): use the first row that has a "Name" column
   const hi = rows.slice(0, 15).findIndex((r) => r.some((h) => IMPORT_COLS.name.includes(String(h).trim().toLowerCase())));
   if (hi < 0) return { fatal: t('No "Name" column found') };
@@ -626,7 +626,7 @@ function buildImport(rows, chosenId) {
       const nn = normName(head0);
       const sub = subCats(chosenMain.id).find((c) => normName(c.name) === nn);
       if (sub) { section = { cat: sub }; return; }
-      if (!newSubs.has(nn)) newSubs.set(nn, { name: titleCase(head0), parent_id: chosenMain.id, groups: [], line });
+      if (!newSubs.has(nn)) newSubs.set(nn, { key: nn, heading: head0, name: (subOverrides[nn] && subOverrides[nn].name) || titleCase(head0), parent_id: chosenMain.id, groups: [], line });
       section = { sub: newSubs.get(nn) };
       return;
     }
@@ -756,7 +756,20 @@ function buildImport(rows, chosenId) {
   }
   // IDs for rows without one (in file order, after duplicates are known so skipped ones don't use up numbers)
   // New sub-categories (from heading rows) get a free block of 100 IDs (more if needed)
-  for (const ns of newSubs.values()) {
+  // You can set the range yourself in the check popup; it must not overlap another category's range
+  const manual = (ns) => { const o = subOverrides[ns.key]; return o && (String(o.from ?? '') !== '' || String(o.to ?? '') !== ''); };
+  for (const ns of [...newSubs.values()].sort((a, b) => manual(b) - manual(a))) {
+    const o = subOverrides[ns.key];
+    if (manual(ns)) {
+      if (String(o.from ?? '') === '' || String(o.to ?? '') === '') { ns.rangeError = t('Fill in both ends of the number range, or neither'); continue; }
+      const a = Number(o.from), b = Number(o.to);
+      const clash = (x, y) => CATS.find((c) => !c.deleted && hasRange(c) && c.range_from <= y && c.range_to >= x);
+      if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b > 999999 || a > b) ns.rangeError = t('Number range: "from" must be lower than "to"');
+      else if (clash(a, b)) ns.rangeError = t('That number range overlaps with "{x}"', { x: clash(a, b).name });
+      else if (taken.slice(CATS.filter((c) => !c.deleted && hasRange(c)).length).some(([x, y]) => x <= b && y >= a)) ns.rangeError = t('That number range overlaps another new sub-category');
+      if (!ns.rangeError) { ns.range_from = a; ns.range_to = b; taken.push([a, b]); }
+      continue;
+    }
     const n = [...groups.values()].filter((g) => g.newSub === ns).length;
     const block = freeBlock(taken, Math.max(100, Math.ceil(n / 100) * 100));
     if (block) { ns.range_from = block[0]; ns.range_to = block[1]; }
@@ -765,7 +778,7 @@ function buildImport(rows, chosenId) {
     if (!g.needsId || g.part_no) return true;
     const c = g.newSub || catById(g.category_id);
     const id = hasRange(c) ? nextId(c) : null;
-    if (!id) { dropGroup(g, g.newSub ? t('no free number block for the new sub-category {c}', { c: g.newSub.name }) : t('no free ID left in {c} ({r})', { c: catPath(c.id), r: rangeText(c) })); return false; }
+    if (!id) { dropGroup(g, g.newSub ? (g.newSub.rangeError ? `${g.newSub.name}: ${g.newSub.rangeError}` : hasRange(g.newSub) ? t('no free ID left in {c} ({r})', { c: g.newSub.name, r: rangeText(g.newSub) }) : t('no free number block for the new sub-category {c}', { c: g.newSub.name })) : t('no free ID left in {c} ({r})', { c: catPath(c.id), r: rangeText(c) })); return false; }
     g.part_no = id;
     if (g.newSub) g.newSub.groups.push(g);
     fixed.push(t('Row {r} "{n}" has no ID: it gets {x}', { r: g.lines.join(', '), n: g.name, x: id }));
@@ -782,9 +795,10 @@ function buildImport(rows, chosenId) {
   }
   bad.sort((a, b) => a.line - b.line);
   const subsUsed = [...newSubs.values()].filter((ns) => ns.used || [...groups.values()].some((g) => g.newSub === ns));
-  for (const ns of subsUsed.reverse()) fixed.unshift(t('New sub-category "{s}" in {m}, with IDs {r}', { s: ns.name, m: catPath(ns.parent_id), r: `${ns.range_from}–${ns.range_to}` }));
+  const subsShown = [...newSubs.values()].filter((ns) => ns.used || bad.some((b) => b.why.startsWith(ns.name + ':')) || [...groups.values()].some((g) => g.newSub === ns));
+  void subsUsed;
   if (headingsIgnored) fixed.push(t('{n} heading rows (in capitals) were skipped. To use them as sub-categories, choose a main category above.', { n: headingsIgnored }));
-  return { ready, choices, fixed, bad, assign, head: rows[hi], newSubs: [...newSubs.values()], updates, unchanged };
+  return { ready, choices, fixed, bad, assign, head: rows[hi], newSubs: [...newSubs.values()], subsShown, updates, unchanged };
 }
 const asPart = (g) => ({ part_no: g.part_no, name: g.name, order_name: g.order_name, notes: g.notes, category_id: g.category_id, cost_pence: g.cost_pence, sell_pence: g.sell_pence,
   variants: g.rows.map((v) => ({ colour: v.colour, sku: v.sku, opening_qty: v.opening_qty })) });
@@ -815,7 +829,7 @@ function importPanel(formEl, done) {
     if (!file) return;
     if (/\.xlsx?$/i.test(file.name)) { out.innerHTML = `<p class="check bad">${t('That is an Excel file. Save it as CSV first (step 3).')}</p>`; return; }
     let res;
-    try { await loadCats(); await loadParts(); const rows = parseCsv(await file.text()); if (rows.length < 2) throw new Error(t('The file has no rows under the column names')); res = buildImport(rows, formEl.querySelector('[name=cat]').value); }
+    try { await loadCats(); await loadParts(); const rows = parseCsv(await file.text()); if (rows.length < 2) throw new Error(t('The file has no rows under the column names')); const catId = formEl.querySelector('[name=cat]').value; res = buildImport(rows, catId); res.rerun = (o) => buildImport(rows, catId, o); }
     catch (e) { out.innerHTML = `<p class="check bad">${esc(e.message)}</p>`; return; }
     fileIn.value = '';
     if (res.fatal) { out.innerHTML = `<p class="check bad">${esc(res.fatal)}</p>`; return; }
@@ -881,6 +895,15 @@ function importCheck(res, done, out) {
     const sheetQty = res.updates.some((u) => units(u.g) > 0);
     const colourText = (g) => g.rows.map((v) => `${v.colour || t('no colour')}: ${v.opening_qty}`).join(', ');
     body.innerHTML = `
+      ${res.subsShown.length ? `<div class="info"><h3>📁 ${t('New sub-categories: check before they are made')}</h3>
+        <p class="note">${t('Inside {m}. Change the name or number range if you like, then press Update IDs.', { m: esc(catPath(res.subsShown[0].parent_id)) })}</p>
+        ${res.subsShown.map((ns) => `<div class="sub-edit" data-sub="${esc(ns.key)}">
+          <label>${t('Name')}<input type="text" maxlength="80" data-f="name" value="${esc(ns.name)}"></label>
+          <label>${t('From')}<input type="number" inputmode="numeric" data-f="from" value="${ns.range_from ?? ''}"></label>
+          <label>${t('To')}<input type="number" inputmode="numeric" data-f="to" value="${ns.range_to ?? ''}"></label>
+          ${ns.rangeError ? `<p class="neg">${esc(ns.rangeError)}</p>` : ''}
+          <small class="note">${t('{n} parts go here', { n: add.filter((g) => g.newSub === ns).length + change.filter((u) => u.g.newSub === ns).length })}</small></div>`).join('')}
+        <div class="actions"><button type="button" class="ybox small white" data-act="subs">${t('Update IDs')}</button></div></div>` : ''}
       <p class="check">${t('{n} new parts to add', { n: add.length })}${change.length ? ' · ' + t('{n} parts to update', { n: change.length }) : ''}${res.unchanged ? ' · ' + t('{n} unchanged', { n: res.unchanged }) : ''}${topUp.length ? ' · ' + t('{n} existing parts get more stock', { n: topUp.length }) : ''}${res.bad.length ? ' · ' + t('{n} rows skipped', { n: res.bad.length }) : ''}</p>
       ${upd.length ? `<div class="info"><h3>✏️ ${t('Changes to parts already in the app')}</h3>
         <p class="note">${t('Blank cells in the sheet never clear what is in the app. Stock is not changed by a re-upload.')}</p>
@@ -916,7 +939,27 @@ function importCheck(res, done, out) {
     else return;
     const y = modal.scrollTop; draw(); modal.scrollTop = y;
   });
+  const subInputs = () => {
+    const o = {};
+    modal.querySelectorAll('[data-sub]').forEach((el) => {
+      const v = (f) => el.querySelector(`[data-f=${f}]`).value.trim();
+      o[el.dataset.sub] = { name: v('name'), from: v('from'), to: v('to') };
+    });
+    return o;
+  };
+  const subsChanged = () => res.subsShown.some((ns) => { const o = subInputs()[ns.key]; return o && (o.name !== ns.name || o.from !== String(ns.range_from ?? '') || o.to !== String(ns.range_to ?? '')); });
   modal.addEventListener('click', async (ev) => {
+    if (ev.target.closest('[data-act=subs]') || (ev.target.closest('[data-act=go]') && subsChanged())) {
+      const o = subInputs();
+      for (const k of Object.keys(o)) if (!o[k].name) return toast(t('Enter a name for each new sub-category'));
+      const goPressed = !!ev.target.closest('[data-act=go]');
+      const next = res.rerun(o);
+      next.rerun = res.rerun;
+      close();
+      importCheck(next, done, out);
+      if (goPressed) toast(t('IDs updated. Check them, then press Proceed again.'));
+      return;
+    }
     const d = ev.target.closest('[data-dup]');
     if (d) { res.choices[Number(d.dataset.dup)].choice = d.dataset.v; draw(); return; }
     const act = ev.target.closest('[data-act]')?.dataset.act;
