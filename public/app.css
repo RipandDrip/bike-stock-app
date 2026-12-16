@@ -1018,5 +1018,5 @@ body.modal-open { overflow: hidden; }
 /* View-only login: everything that changes something is hidden (the server refuses changes anyway) */
 body.viewer #imp, body.viewer #add, body.viewer [data-act=restore], body.viewer [data-act=edit], body.viewer [data-act=used],
 body.viewer [data-act=adjust], body.viewer [data-act=receive], body.viewer [data-act=reopen], body.viewer [data-act=close], body.viewer [data-act=archive],
-body.viewer [data-act=add-sub], body.viewer [data-act=confirm], body.viewer [data-act=cancel], body.viewer [data-chk], body.viewer [data-act=apply-all],
+body.viewer [data-act=add-sub], body.viewer [data-act=delete], body.viewer [data-act=confirm], body.viewer [data-act=cancel], body.viewer [data-chk], body.viewer [data-act=apply-all],
 body.viewer .photo-add, body.viewer [data-act=photo], body.viewer [data-act=del-photo] { display: none !important; }

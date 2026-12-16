@@ -340,6 +340,11 @@ const PT = {
   'Login not found': 'Login não encontrado', 'Change your own login under My account': 'Mude o seu próprio login em Minha conta',
   'This login has no shop. Ask the warehouse.': 'Este login não tem loja. Fale com o depósito.', 'Use the shop page': 'Use a página da loja',
   "Optional. A main category's range can include its sub-categories' ranges; other ranges must not overlap.": 'Opcional. A faixa de uma categoria principal pode incluir as faixas das subcategorias; as outras faixas não podem se sobrepor.',
+  'Take photo': 'Tirar foto', 'Choose from gallery': 'Escolher da galeria', 'Uploading photo…': 'Enviando foto…', 'Photo added': 'Foto adicionada',
+  'Tap again to delete for good': 'Toque de novo para apagar de vez', 'Delete': 'Apagar', 'Deleted': 'Apagado',
+  'Deleted. Its past movements stay in reports and history.': 'Apagado. As movimentações antigas continuam nos relatórios e no histórico.',
+  'Archive it first': 'Arquive primeiro', 'Delete its sub-categories first': 'Apague as subcategorias primeiro',
+  "This order has deliveries, so it can't be deleted": 'Este pedido tem entregas, então não pode ser apagado',
   'new': 'nova', 'its sub-category could not be made': 'não deu para criar a subcategoria',
   // re-upload and export
   'Download my parts list': 'Baixar minha lista de peças',

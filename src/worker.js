@@ -5,7 +5,8 @@
 // - every record has a hidden ID (UUID); the 4-digit Part ID is just a label you can change
 // - stock is worked out from movement entries (moves), never stored as a number that gets typed over
 // - corrections are new movements; old movements are never edited or deleted
-// - every record has created_at / updated_at; nothing is erased, only archived (deleted = 1)
+// - every record has created_at / updated_at; things are archived (deleted = 1). An archived item can then be deleted:
+//   if it was never used it is erased, otherwise it is hidden for good (deleted = 2) so past records and reports stay right
 // - money is stored in pence (whole numbers)
 // - every change is written to change_log (who, what, when)
 
@@ -459,7 +460,7 @@ async function handleCategories(request, db, parts, who) {
   const now = new Date().toISOString();
   if (parts.length === 1 && request.method === 'GET') {
     const { results } = await db.prepare(`SELECT c.*, (SELECT COUNT(*) FROM parts p WHERE p.category_id = c.id AND p.deleted = 0) AS part_count
-      FROM categories c ORDER BY c.sort, c.name COLLATE NOCASE`).all();
+      FROM categories c WHERE c.deleted < 2 ORDER BY c.sort, c.name COLLATE NOCASE`).all();
     return json(results);
   }
   if (parts.length === 1 && request.method === 'POST') {
@@ -490,6 +491,23 @@ async function handleCategories(request, db, parts, who) {
     await db.batch([
       db.prepare('UPDATE categories SET name = ?, range_from = ?, range_to = ?, updated_at = ? WHERE id = ?').bind(c.name, c.range_from, c.range_to, now, id),
       logStmt(db, who, 'categories', id, 'edit', changes(before, c)),
+    ]);
+    return json({ ok: true });
+  }
+  if (before.deleted === 2) throw new HttpError(404, 'Category not found');
+  if (parts.length === 3 && request.method === 'POST' && parts[2] === 'delete') {
+    if (!before.deleted) throw new HttpError(400, 'Archive it first');
+    const [p, s] = await db.batch([
+      db.prepare('SELECT SUM(deleted < 2) AS live, COUNT(*) AS n FROM parts WHERE category_id = ?').bind(id),
+      db.prepare('SELECT SUM(deleted < 2) AS live, COUNT(*) AS n FROM categories WHERE parent_id = ?').bind(id),
+    ]);
+    if (p.results[0].live) throw new HttpError(400, `It still has ${p.results[0].live} archived part(s). Delete those first`);
+    if (s.results[0].live) throw new HttpError(400, 'Delete its sub-categories first');
+    const used = p.results[0].n || s.results[0].n;
+    await db.batch([
+      used ? db.prepare('UPDATE categories SET deleted = 2, range_from = NULL, range_to = NULL, updated_at = ? WHERE id = ?').bind(now, id)
+        : db.prepare('DELETE FROM categories WHERE id = ?').bind(id),
+      logStmt(db, who, 'categories', id, 'delete', { name: before.name }),
     ]);
     return json({ ok: true });
   }
@@ -574,7 +592,7 @@ function moveStmt(db, m, who, now) {
 
 async function listParts(db) {
   const [p, v, s, ph, lc] = await db.batch([
-    db.prepare('SELECT * FROM parts ORDER BY CAST(part_no AS INTEGER)'),
+    db.prepare('SELECT * FROM parts WHERE deleted < 2 ORDER BY CAST(part_no AS INTEGER)'),
     db.prepare('SELECT * FROM variants ORDER BY used, colour COLLATE NOCASE'),
     db.prepare('SELECT variant_id, SUM(qty) AS stock, MAX(at) AS last_move FROM moves GROUP BY variant_id'),
     db.prepare('SELECT part_id, MIN(id) AS photo_id, COUNT(*) AS n FROM photos WHERE deleted = 0 GROUP BY part_id'),
@@ -637,7 +655,7 @@ async function handleParts(request, db, parts, who, url) {
 
   const id = uuid(parts[1], 'Part');
   const before = await db.prepare('SELECT * FROM parts WHERE id = ?').bind(id).first();
-  if (!before) throw new HttpError(404, 'Part not found');
+  if (!before || before.deleted === 2) throw new HttpError(404, 'Part not found');
 
   if (parts.length === 2 && request.method === 'PUT') {
     const p = cleanPart(await request.json());
@@ -650,8 +668,29 @@ async function handleParts(request, db, parts, who, url) {
     ]);
     return json({ ok: true });
   }
+  if (parts.length === 3 && request.method === 'POST' && parts[2] === 'delete') {
+    if (!before.deleted) throw new HttpError(400, 'Archive it first');
+    if (before.deleted === 2) throw new HttpError(404, 'Part not found');
+    // used anywhere (stock movements, orders, counts, shop requests)? then it is hidden for good, and its Part ID and SKUs are freed
+    const vids = (await db.prepare('SELECT id, sku FROM variants WHERE part_id = ?').bind(id).all()).results;
+    let used = false;
+    if (vids.length) {
+      const q = vids.map(() => '?').join(',');
+      const r = await db.batch(['moves', 'order_lines', 'count_lines', 'request_lines'].map((tb) => db.prepare(`SELECT 1 FROM ${tb} WHERE variant_id IN (${q}) LIMIT 1`).bind(...vids.map((v) => v.id))));
+      used = r.some((x) => x.results.length);
+    }
+    const tag = ` (deleted ${id.slice(0, 6)})`;
+    const stmts = used
+      ? [db.prepare('UPDATE parts SET deleted = 2, part_no = ?, updated_at = ? WHERE id = ?').bind(before.part_no + tag, now, id),
+        ...vids.map((v) => db.prepare('UPDATE variants SET sku = ?, deleted = 1, updated_at = ? WHERE id = ?').bind(v.sku + tag, now, v.id)),
+        db.prepare('UPDATE photos SET deleted = 1 WHERE part_id = ?').bind(id)]
+      : [db.prepare('DELETE FROM photos WHERE part_id = ?').bind(id), db.prepare('DELETE FROM variants WHERE part_id = ?').bind(id), db.prepare('DELETE FROM parts WHERE id = ?').bind(id)];
+    await db.batch([...stmts, logStmt(db, who, 'parts', id, 'delete', { part_no: before.part_no, name: before.name, kept_for_history: used })]);
+    return json({ ok: true, kept_for_history: used });
+  }
   if (parts.length === 3 && request.method === 'POST' && (parts[2] === 'archive' || parts[2] === 'restore')) {
     const archive = parts[2] === 'archive';
+    if (!archive && before.deleted === 2) throw new HttpError(404, 'Part not found');
     if (archive) {
       const r = await db.prepare(`SELECT COALESCE(SUM(m.qty), 0) AS s FROM moves m JOIN variants v ON v.id = m.variant_id WHERE v.part_id = ? AND v.deleted = 0`).bind(id).first();
       if (r.s !== 0) throw new HttpError(400, `It still has ${r.s} in stock. Adjust stock to 0 first`);
@@ -988,6 +1027,16 @@ async function handleOrders(request, db, parts, who) {
     }
     stmts.push(logStmt(db, who, 'orders', id, 'edit', { order_no: order.order_no, ordered_on: date, lines: lines.map((l) => ({ sku: vs[l.variant_id]?.sku, qty: l.qty })) }));
     await db.batch(stmts);
+    return json({ ok: true });
+  }
+  if (parts.length === 3 && request.method === 'POST' && parts[2] === 'delete') {
+    if (!order.deleted) throw new HttpError(400, 'Archive it first');
+    if (oldLines.some((l) => l.got)) throw new HttpError(400, 'This order has deliveries, so it can\'t be deleted');
+    await db.batch([
+      db.prepare('DELETE FROM order_lines WHERE order_id = ?').bind(id),
+      db.prepare('DELETE FROM orders WHERE id = ?').bind(id),
+      logStmt(db, who, 'orders', id, 'delete', { order_no: order.order_no }),
+    ]);
     return json({ ok: true });
   }
   if (parts.length === 3 && request.method === 'POST' && ['close', 'reopen', 'archive', 'restore'].includes(parts[2])) {

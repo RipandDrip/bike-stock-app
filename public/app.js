@@ -217,6 +217,14 @@ async function pageParts() {
   }
 }
 
+// Delete needs a second tap: the first one turns the button into "Tap again to delete for good"
+function secondTap(btn) {
+  if (btn.dataset.armed) return true;
+  btn.dataset.armed = '1';
+  btn.textContent = t('Tap again to delete for good');
+  setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = '🗑 ' + t('Delete'); } }, 5000);
+  return false;
+}
 function partDetails(el, p, refresh, formEl, render) {
   const vs = p.variants.filter((v) => !v.deleted);
   el.innerHTML = `
@@ -232,10 +240,11 @@ function partDetails(el, p, refresh, formEl, render) {
       <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}<br><small class="note">${v.last_counted ? t('Last counted {d}', { d: niceDate(v.last_counted.slice(0, 10)) }) : t('Never counted')}</small></td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td></tr>`).join('')}</tbody></table>
     ${p.photo_count ? '<div class="det-photos"></div>' : ''}
     <div class="actions">
-      ${p.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button>` : `
+      ${p.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete">🗑 ${t('Delete')}</button>` : `
       <button type="button" class="ybox small white" data-act="edit">${t('Edit')}</button>
       <button type="button" class="ybox small" data-act="used">+ ${t('Add used stock')}</button>
-      <button type="button" class="ybox small" data-act="adjust">± ${t('Adjust stock')}</button>`}
+      <button type="button" class="ybox small" data-act="adjust">± ${t('Adjust stock')}</button>
+      <label class="ybox small white file-btn" data-act="photo">📷 ${t('Take photo')}<input type="file" accept="image/*" capture="environment" hidden data-cam></label>`}
       <button type="button" class="btn-plain" data-act="hist">🕘 ${t('History')}</button>
     </div>
     <div class="sub-form"></div>`;
@@ -245,15 +254,31 @@ function partDetails(el, p, refresh, formEl, render) {
     }).catch(() => {});
   }
   const sub = el.querySelector('.sub-form');
+  const cam = el.querySelector('[data-cam]');
+  if (cam) cam.onchange = async () => {
+    const file = cam.files[0];
+    if (!file) return;
+    toast(t('Uploading photo…'));
+    try { await uploadPhoto(p.id, file); toast(t('Photo added')); await refresh(); } catch (e) { toast(e.message); }
+    cam.value = '';
+  };
   el.onclick = async (ev) => {
     const act = ev.target.closest('[data-act]')?.dataset.act;
-    if (!act) return;
+    if (!act || act === 'photo') return;
     if (act === 'edit') { openPartForm(formEl, p, async () => { await loadParts(); render(); }); return; }
     if (act === 'used') return usedForm(sub, p, refresh);
     if (act === 'adjust') return adjustForm(sub, p, refresh);
     if (act === 'hist') return partHistory(sub, p);
     if (act === 'restore') {
       try { await api(`parts/${p.id}/restore`, { method: 'POST', body: {} }); toast(t('Restored')); await refresh(); } catch (e) { toast(e.message); }
+    }
+    if (act === 'delete') {
+      if (!secondTap(ev.target.closest('[data-act]'))) return;
+      try {
+        const r = await api(`parts/${p.id}/delete`, { method: 'POST', body: {} });
+        toast(r.kept_for_history ? t('Deleted. Its past movements stay in reports and history.') : t('Deleted'));
+        await loadParts(); render();
+      } catch (e) { toast(e.message); }
     }
   };
 }
@@ -416,7 +441,8 @@ function openPartForm(formEl, p, done) {
       </fieldset>
       <fieldset class="box"><legend>${t('Photos')}</legend>
         ${isNew ? '' : `<div class="gallery"><span class="note">${t('Loading…')}</span></div>`}
-        <label class="ybox small file-btn">+ ${t('Add photo')}<input name="photo_files" type="file" accept="image/*" multiple hidden></label>
+        <div class="actions"><label class="ybox small file-btn">📷 ${t('Take photo')}<input name="photo_cam" type="file" accept="image/*" capture="environment" hidden></label>
+        <label class="ybox small white file-btn">+ ${t('Choose from gallery')}<input name="photo_files" type="file" accept="image/*" multiple hidden></label></div>
         ${isNew ? `<span class="note">${t('Photos upload when you press Save.')}</span>` : ''}
       </fieldset>
       <div class="actions">
@@ -489,14 +515,18 @@ function openPartForm(formEl, p, done) {
     } catch (e) { gallery.innerHTML = `<span class="note">${esc(e.message)}</span>`; }
   }
   loadGallery();
-  f.elements.photo_files.addEventListener('change', async () => {
-    if (isNew) { toast(t('{n} photo(s) will upload when you save', { n: f.elements.photo_files.files.length })); return; }
-    for (const file of f.elements.photo_files.files) {
+  const pending = []; // photos for a new part, uploaded when it is saved
+  const onPhotos = async (input) => {
+    const files = [...input.files];
+    input.value = '';
+    if (isNew) { pending.push(...files); toast(t('{n} photo(s) will upload when you save', { n: pending.length })); return; }
+    for (const file of files) {
       try { await uploadPhoto(p.id, file); } catch (e) { toast(e.message); }
     }
-    f.elements.photo_files.value = '';
     loadGallery();
-  });
+  };
+  f.elements.photo_files.addEventListener('change', () => onPhotos(f.elements.photo_files));
+  f.elements.photo_cam.addEventListener('change', () => onPhotos(f.elements.photo_cam));
 
   f.onsubmit = async (ev) => {
     ev.preventDefault();
@@ -513,7 +543,7 @@ function openPartForm(formEl, p, done) {
     try {
       if (isNew) {
         const r = await api('parts', { method: 'POST', body: { ...body, variants: rows.map((x) => ({ colour: x.colour, sku: x.sku, opening_qty: x.qty })) } });
-        for (const file of f.elements.photo_files.files) { try { await uploadPhoto(r.id, file); } catch (e) { toast(e.message); } }
+        for (const file of pending) { try { await uploadPhoto(r.id, file); } catch (e) { toast(e.message); } }
         toast(t('Part saved'));
       } else {
         await api(`parts/${p.id}`, { method: 'PUT', body });
@@ -1286,7 +1316,7 @@ function orderDetails(el, o, formEl, refresh) {
       `<li>${esc(niceDate(d.received_on))} · ${t('{n} units', { n: d.units })}${d.note ? ' · ' + esc(d.note) : ''}<br><small>${esc(d.who || '')}</small></li>`).join('')}</ul>` : ''}
     ${o.note ? `<p class="note">${esc(o.note)}</p>` : ''}
     <div class="actions">
-      ${o.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button>` : `
+      ${o.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete">🗑 ${t('Delete')}</button>` : `
       ${o.closed ? '' : `<button type="button" class="ybox small" data-act="receive">✓ ${t('Receive delivery')}</button>`}
       <button type="button" class="ybox small white" data-act="edit">${t('Edit')}</button>
       ${o.status === 'received' ? '' : o.closed ? `<button type="button" class="btn-plain" data-act="reopen">${t('Reopen')}</button>`
@@ -1302,6 +1332,7 @@ function orderDetails(el, o, formEl, refresh) {
     if (act === 'receive') return receiveForm(sub, o, refresh);
     if (act === 'edit') return orderForm(formEl, o, refresh);
     if (act === 'print') return printOrder(o);
+    if (act === 'delete' && !secondTap(ev.target.closest('[data-act]'))) return;
     try { await api(`orders/${o.id}/${act}`, { method: 'POST', body: {} }); toast(t('Saved')); await refresh(); } catch (e) { toast(e.message); }
   };
 }
@@ -2158,7 +2189,7 @@ async function pageCategories() {
     const line = (c) => `<span>${esc(c.name)}${rangeText(c) ? ` <small class="note">(${rangeText(c)})</small>` : ''}
       <small class="note"> · ${t('{n} parts', { n: count(c) })}</small>${c.deleted ? ` <span class="badge grey">${t('Archived')}</span>` : ''}</span>`;
     const btns = (c, main) => c.deleted
-      ? `<button type="button" class="btn-plain" data-act="restore" data-id="${c.id}">${t('Restore')}</button>`
+      ? `<button type="button" class="btn-plain" data-act="restore" data-id="${c.id}">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete" data-id="${c.id}">🗑 ${t('Delete')}</button>`
       : `${main ? `<button type="button" class="btn-plain" data-act="add-sub" data-id="${c.id}">+ ${t('Sub-category')}</button>` : ''}
          <button type="button" class="ybox small white" data-act="edit" data-id="${c.id}">${t('Edit')}</button>`;
     box.innerHTML = mains.length ? mains.map((m) => `<div class="panel cat-panel">
@@ -2214,6 +2245,10 @@ async function pageCategories() {
     if (b.dataset.act === 'add-sub') form(null, c.id);
     if (b.dataset.act === 'restore') {
       try { await api(`categories/${c.id}/restore`, { method: 'POST', body: {} }); toast(t('Restored')); render(); } catch (e) { toast(e.message); }
+    }
+    if (b.dataset.act === 'delete') {
+      if (!secondTap(b)) return;
+      try { await api(`categories/${c.id}/delete`, { method: 'POST', body: {} }); toast(t('Deleted')); render(); } catch (e) { toast(e.message); }
     }
   };
   render();
