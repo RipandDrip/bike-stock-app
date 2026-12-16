@@ -208,9 +208,12 @@ async function pageParts() {
       const usedTag = usedVs.length ? `<span class="badge used-tag">${t('Used: {n}', { n: usedQ })}</span>` : '';
       const thumb = p.photo_id ? `<img class="thumb" src="api/photos/${esc(p.photo_id)}?size=thumb" alt="" loading="lazy">` : '<div class="thumb none"></div>';
       const neg = all.some((v) => v.stock < 0);
+      const altName = LANG === 'pt' ? (p.name_pt ? p.name : '') : (p.name_pt || '');
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
           <div class="title">${esc(p.part_no)} · ${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${usedTag}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
+          ${altName ? `<div class="alt"><b>${LANG === 'pt' ? 'EN' : 'PT'}:</b> ${esc(altName)}</div>` : ''}
+          ${p.order_name ? `<div class="alt"><b>${t('Order name')}:</b> ${esc(p.order_name)}</div>` : ''}
           <div class="sub">${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</div>
         </div></div>
         <div class="details" hidden></div></li>`;

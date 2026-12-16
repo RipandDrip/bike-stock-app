@@ -1031,3 +1031,5 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .sub-chips { margin-top: -4px; padding-left: 10px; border-left: 3px solid var(--ink); }
 .sub-chips .chip { font-size: .92em; }
 .card .inplace > .panel { margin: 0; border: 0; box-shadow: none; transform: none; background: transparent; }
+.card .alt { font-size: 15px; color: var(--muted); margin-top: 2px; }
+.card .alt b { font-weight: 600; color: var(--ink-soft, inherit); }
