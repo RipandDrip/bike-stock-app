@@ -134,10 +134,10 @@ const F = { q: '', top: '', subs: [], arch: false };
 
 async function pageParts() {
   app.innerHTML = `
-    <div class="page-head"><h1>${t('Parts')}</h1><span class="cat-btns"><button class="btn-plain" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="btn-plain" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
-      <button class="btn-plain" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
+    <div class="page-head"><h1>${t('Parts')}</h1><span class="cat-btns"><button class="ybox small white" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
       <button class="ybox small" id="add" type="button">+ ${t('New part')}</button></span></div>
-    <div id="more-row" class="chips" hidden><button type="button" class="chip" id="arch-btn" aria-pressed="${F.arch}">🗄 ${t('Show archived parts')}</button></div>
+    <div id="more-row" class="chips" hidden><button class="chip" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="chip" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
+      <button type="button" class="chip" id="arch-btn" aria-pressed="${F.arch}">🗄 ${t('Show archived parts')}</button></div>
     <input id="q" type="search" placeholder="${esc(t('Search: name, order name, Part ID or SKU'))}" value="${esc(F.q)}" style="margin-bottom:14px">
     <div id="filters"></div>
     <div id="form"></div>
@@ -153,8 +153,8 @@ async function pageParts() {
     document.getElementById('exp').hidden = true;
     return;
   }
-  document.getElementById('imp').onclick = () => importPanel(formEl, async () => { await loadParts(); render(); });
-  document.getElementById('exp').onclick = () => exportPanel(formEl);
+  document.getElementById('imp').onclick = () => { document.getElementById('more-row').hidden = true; importPanel(formEl, async () => { await loadParts(); render(); }); };
+  document.getElementById('exp').onclick = () => { document.getElementById('more-row').hidden = true; exportPanel(formEl); };
   document.getElementById('add').onclick = () => openPartForm(formEl, null, async () => { await loadParts(); render(); });
   const moreRow = document.getElementById('more-row');
   if (F.arch) moreRow.hidden = false;
