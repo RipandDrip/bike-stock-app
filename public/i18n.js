@@ -19,7 +19,7 @@ const PT = {
   // part details
   'Part ID': 'ID da peça', 'Order name': 'Nome do pedido', "Order name (the factory's name)": 'Nome do pedido (nome usado pela fábrica)',
   'Category': 'Categoria', 'No category': 'Sem categoria', 'Cost price': 'Preço de custo', 'Sell price': 'Preço de venda', 'Notes': 'Observações',
-  'Version': 'Versão', 'Stock': 'Estoque', 'Cost': 'Custo', 'Colour': 'Cor', 'No colour': 'Sem cor', 'Used': 'Usada', 'SKU': 'SKU',
+  'Version': 'Versão', 'Stock': 'Estoque', 'Cost': 'Custo', 'Sell': 'Venda', 'Colour': 'Cor', 'No colour': 'Sem cor', 'Used': 'Usada', 'SKU': 'SKU',
   'Edit': 'Editar', 'Add used stock': 'Adicionar estoque usado', 'Adjust stock': 'Ajustar estoque', 'History': 'Histórico',
   'Restore': 'Restaurar', 'Restored': 'Restaurado',
 
