@@ -268,12 +268,12 @@ function partDetails(el, p, refresh, formEl, render) {
       ${p.deleted ? '' : `<label class="ybox small white file-btn" data-act="photo">📷 ${t('Take photo')}<input type="file" accept="image/*" capture="environment" hidden data-cam></label>`}
     </div>
     ${p.deleted ? '' : `<div class="actions stock-btns">
-      <button type="button" class="ybox small" data-act="used">+ ${t('Add used stock')}</button>
+      <button type="button" class="ybox small" data-act="used">+ ${t('Add used')}</button>
       <button type="button" class="ybox small" data-act="adjust">± ${t('Adjust stock')}</button>
     </div>`}
-    <div class="actions spread">
+    <div class="actions end">
       <button type="button" class="btn-plain" data-act="hist">🕘 ${t('History')}</button>
-      <span>${p.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete">🗑 ${t('Delete')}</button>`
+      <span class="end-btns">${p.deleted ? `<button type="button" class="ybox small white" data-act="restore">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete">🗑 ${t('Delete')}</button>`
         : `<button type="button" class="ybox small white" data-act="edit">${t('Edit')}</button>`}</span>
     </div>
     <div class="sub-form"></div>`;
@@ -2763,3 +2763,19 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 boot();
+
+// Buttons get a slightly different tilt each, picked from their text so the same button always tilts the same way
+(() => {
+  const ANG = [-2.4, -1.1, 1.3, -1.8, 0.9, -0.6, 1.8, -2.9];
+  const tilt = (b) => {
+    if (b.dataset.tilt) return;
+    let h = 0;
+    for (const ch of (b.dataset.act || '') + b.textContent) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    b.dataset.tilt = '1';
+    b.style.setProperty('--t', ANG[h % ANG.length] + 'deg');
+  };
+  const scan = (root) => { if (root.querySelectorAll) root.querySelectorAll('.ybox:not([data-tilt])').forEach(tilt); };
+  scan(document);
+  new MutationObserver((ms) => { for (const m of ms) m.addedNodes.forEach((n) => { if (n.nodeType === 1) { if (n.classList.contains('ybox')) tilt(n); scan(n); } }); })
+    .observe(document.body, { childList: true, subtree: true });
+})();

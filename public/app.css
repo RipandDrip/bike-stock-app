@@ -238,12 +238,12 @@ h1 {
   text-decoration: none;
   padding: .6em 1em;
   cursor: pointer;
-  transform: rotate(-2deg);
+  transform: rotate(var(--t, -2deg));
   transition: transform .15s, box-shadow .15s;
   -webkit-tap-highlight-color: transparent;
 }
-.ybox:hover { transform: rotate(-2deg) translate(-2px, -3px); box-shadow: 7px 7px 0 var(--k); }
-.ybox:active { transform: rotate(-2deg) translate(4px, 4px); box-shadow: 1px 1px 0 var(--k); }
+.ybox:hover { transform: rotate(var(--t, -2deg)) translate(-2px, -3px); box-shadow: 7px 7px 0 var(--k); }
+.ybox:active { transform: rotate(var(--t, -2deg)) translate(4px, 4px); box-shadow: 1px 1px 0 var(--k); }
 .ybox.small { font-size: 15px; padding: .55em .85em; box-shadow: 3px 3px 0 var(--k); }
 .ybox[disabled] { opacity: .45; cursor: not-allowed; }
 
@@ -1045,6 +1045,6 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .photo-row .det-photos { margin-top: 0; }
 .photo-row .file-btn { margin: 0; }
 .details .actions.stock-btns { justify-content: flex-start; }
-.details .actions.spread > span { display: flex; gap: 10px; align-items: center; }
+.details .actions .end-btns { display: flex; gap: 10px; align-items: center; }
 .details .actions.stock-btns { flex-wrap: nowrap; gap: 10px; }
 .details .actions.stock-btns .ybox.small { font-size: 13px; padding: .55em .6em; white-space: normal; flex: 1 1 0; min-width: 0; margin: 0; line-height: 1.2; }
