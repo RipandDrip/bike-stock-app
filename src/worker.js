@@ -33,7 +33,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '7';
+const SCHEMA_VERSION = '8';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -93,6 +93,10 @@ async function ensureSchema(db) {
   ]);
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
+  // Version 8: Portuguese category names (cat_src = the English name that was translated)
+  for (const c of ['name_pt TEXT', 'pt_src TEXT']) {
+    try { await db.prepare(`ALTER TABLE categories ADD COLUMN ${c}`).run(); } catch (e) { /* already there */ }
+  }
   // Version 7: Portuguese name / notes per part (filled in by Workers AI unless typed by hand: pt_manual = 1; pt_src = the English
   // text that was translated, so a changed name gets translated again), and costs typed in $ or € (cost_cur, cost_orig in cents, cost_rate = £ per unit)
   for (const c of ['name_pt TEXT', 'notes_pt TEXT', 'pt_manual INTEGER NOT NULL DEFAULT 0', 'pt_src TEXT', 'cost_cur TEXT', 'cost_orig INTEGER', 'cost_rate REAL']) {
@@ -491,10 +495,16 @@ async function handleCategories(request, db, parts, who) {
   const before = await db.prepare('SELECT * FROM categories WHERE id = ?').bind(id).first();
   if (!before) throw new HttpError(404, 'Category not found');
   if (parts.length === 2 && request.method === 'PUT') {
-    const c = cleanCategory(await request.json());
+    const body = await request.json();
+    const c = cleanCategory(body);
     await checkRangeOverlap(db, c, id, before.parent_id);
+    // a Portuguese name typed by hand is kept (pt_src = the name, so it isn't translated again); blank = translate it again
+    const ptStmt = body.name_pt === undefined ? null : text(body.name_pt, 'Portuguese name', 80)
+      ? db.prepare('UPDATE categories SET name_pt = ?, pt_src = ? WHERE id = ?').bind(text(body.name_pt, 'Portuguese name', 80), c.name, id)
+      : db.prepare('UPDATE categories SET name_pt = NULL, pt_src = NULL WHERE id = ?').bind(id);
     await db.batch([
       db.prepare('UPDATE categories SET name = ?, range_from = ?, range_to = ?, updated_at = ? WHERE id = ?').bind(c.name, c.range_from, c.range_to, now, id),
+      ...(ptStmt ? [ptStmt] : []),
       logStmt(db, who, 'categories', id, 'edit', changes(before, c)),
     ]);
     return json({ ok: true });
@@ -613,7 +623,9 @@ const ptSource = "name || char(10) || COALESCE(notes, '')";
 async function toPt(env, txt) {
   if (!txt) return null;
   if (!env.AI) { if (env.FAKE_AI) return 'PT ' + txt; throw new HttpError(503, 'Translation is not available'); } // FAKE_AI: local testing only
-  const r = await env.AI.run(PT_MODEL, { text: txt, source_lang: 'en', target_lang: 'pt' });
+  let r;
+  try { r = await env.AI.run(PT_MODEL, { text: txt, source_lang: 'en', target_lang: 'pt' }); }
+  catch (e) { if (/limit|quota|neuron|429|capacity|exceeded/i.test(String(e.message))) throw e; r = await env.AI.run(PT_MODEL, { text: txt, source_lang: 'english', target_lang: 'portuguese' }); }
   const out = r && r.translated_text;
   if (!out) throw new HttpError(502, 'Translation failed');
   return String(out).trim().slice(0, 2000);
@@ -625,21 +637,31 @@ async function translatePart(env, db, id) {
   await db.prepare(`UPDATE parts SET name_pt = ?, notes_pt = ?, pt_src = ? WHERE id = ? AND pt_manual = 0 AND ${ptSource} = ?`).bind(n, nt, p.src, id, p.src).run();
 }
 const PT_TODO = `deleted < 2 AND pt_manual = 0 AND (pt_src IS NULL OR pt_src != ${ptSource})`;
-// POST /api/translate  – translates up to 15 parts that have no (or an out-of-date) Portuguese name; call again until left = 0
+const CAT_TODO = 'deleted < 2 AND (pt_src IS NULL OR pt_src != name)';
+const leftToTranslate = async (db) => {
+  const [a, b] = await db.batch([db.prepare(`SELECT COUNT(*) AS n FROM parts WHERE ${PT_TODO}`), db.prepare(`SELECT COUNT(*) AS n FROM categories WHERE ${CAT_TODO}`)]);
+  return a.results[0].n + b.results[0].n;
+};
+const ptError = (e) => (/limit|quota|neuron|429|capacity|exceeded/i.test(String(e && e.message)) ? "Today's free translations are used up. Try again tomorrow."
+  : e instanceof HttpError ? e.message : 'Translation failed: ' + String((e && e.message) || e).slice(0, 160));
+// GET /api/translate → { left }   POST → translates up to 15 parts / categories; call again until left = 0
 async function handleTranslate(request, db, env) {
-  if (request.method === 'GET') return json({ left: (await db.prepare(`SELECT COUNT(*) AS n FROM parts WHERE ${PT_TODO}`).first()).n });
+  if (request.method === 'GET') return json({ left: await leftToTranslate(db) });
   if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
-  const { results } = await db.prepare(`SELECT id FROM parts WHERE ${PT_TODO} ORDER BY CAST(part_no AS INTEGER) LIMIT 15`).all();
   let done = 0, error = null;
-  for (const r of results) {
-    try { await translatePart(env, db, r.id); done++; } catch (e) {
-      error = /limit|quota|neuron|429|capacity/i.test(String(e.message)) ? "Today's free translations are used up. Try again tomorrow." : e instanceof HttpError ? e.message : 'Translation failed';
-      console.error('translate', e);
-      break;
+  try {
+    const cats = (await db.prepare(`SELECT id, name FROM categories WHERE ${CAT_TODO} LIMIT 15`).all()).results;
+    for (const c of cats) {
+      const pt = await toPt(env, c.name);
+      await db.prepare('UPDATE categories SET name_pt = ?, pt_src = ? WHERE id = ? AND name = ?').bind(pt, c.name, c.id, c.name).run();
+      done++;
     }
-  }
-  const left = (await db.prepare(`SELECT COUNT(*) AS n FROM parts WHERE ${PT_TODO}`).first()).n;
-  return json({ done, left, error });
+    if (done < 15) {
+      const { results } = await db.prepare(`SELECT id FROM parts WHERE ${PT_TODO} ORDER BY CAST(part_no AS INTEGER) LIMIT ?`).bind(15 - done).all();
+      for (const r of results) { await translatePart(env, db, r.id); done++; }
+    }
+  } catch (e) { console.error('translate', e); error = ptError(e); }
+  return json({ done, left: await leftToTranslate(db), error });
 }
 
 // ---------- Exchange rates (Frankfurter: free European Central Bank rates, no sign-up) ----------
@@ -1513,7 +1535,7 @@ async function currentShop(db, request) {
 }
 async function shopParts(db) {
   const [c, p, v, s, ph] = await db.batch([
-    db.prepare('SELECT id, parent_id, name, range_from, sort FROM categories WHERE deleted = 0 ORDER BY sort, range_from, name COLLATE NOCASE'),
+    db.prepare('SELECT id, parent_id, name, name_pt, range_from, sort FROM categories WHERE deleted = 0 ORDER BY sort, range_from, name COLLATE NOCASE'),
     db.prepare('SELECT id, part_no, name, name_pt, category_id FROM parts WHERE deleted = 0 ORDER BY CAST(part_no AS INTEGER)'),
     db.prepare('SELECT id, part_id, colour, used, sku FROM variants WHERE deleted = 0 ORDER BY used, colour COLLATE NOCASE'),
     db.prepare('SELECT variant_id, SUM(qty) AS stock FROM moves GROUP BY variant_id'),

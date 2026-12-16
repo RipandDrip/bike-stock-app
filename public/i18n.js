@@ -358,6 +358,9 @@ const PT = {
   "Could not get today's exchange rate. Type the rate yourself.": 'Não deu para obter a taxa de câmbio de hoje. Digite a taxa você mesmo.', 'Exchange rate looks wrong': 'A taxa de câmbio parece errada', 'Unknown currency': 'Moeda desconhecida',
   'More': 'Mais', 'Show archived parts': 'Mostrar peças arquivadas', 'Showing archived parts': 'Mostrando peças arquivadas', 'Back to normal': 'Voltar ao normal',
   'searching all categories': 'buscando em todas as categorias',
+  '{n} translated into Portuguese': '{n} traduzido(s) para o português', '{n} parts and categories still need a Portuguese name': '{n} peças e categorias ainda sem nome em português',
+  'All parts and categories have a Portuguese name.': 'Todas as peças e categorias têm nome em português.',
+  'blank = translate automatically': 'em branco = traduzir automaticamente',
   'new': 'nova', 'its sub-category could not be made': 'não deu para criar a subcategoria',
   // re-upload and export
   'Download my parts list': 'Baixar minha lista de peças',

@@ -89,11 +89,13 @@ let TEMP_CATS = []; // new main categories from an Excel import, until they are 
 const catById = (id) => CATS.find((c) => c.id === id) || TEMP_CATS.find((c) => c.id === id);
 const mainCats = (all = false) => CATS.filter((c) => !c.parent_id && (all || !c.deleted));
 const subCats = (pid, all = false) => CATS.filter((c) => c.parent_id === pid && (all || !c.deleted));
+// category names in the language the app is shown in
+const CN = (c) => (c ? (LANG === 'pt' && c.name_pt ? c.name_pt : c.name) : '');
 function catPath(id) {
   const c = catById(id);
   if (!c) return t('No category');
   const p = c.parent_id ? catById(c.parent_id) : null;
-  return p ? `${p.name} › ${c.name}` : c.name;
+  return p ? `${CN(p)} › ${CN(c)}` : CN(c);
 }
 const topOf = (id) => { const c = catById(id); return c ? (c.parent_id || c.id) : null; };
 const rangeText = (c) => (c.range_from !== null && c.range_from !== undefined ? `${c.range_from}–${c.range_to}` : '');
@@ -105,8 +107,8 @@ const costOf = (p, v) => (v.cost_pence ?? p.cost_pence);
 function catOptions(selected) {
   return mainCats().map((m) => {
     const subs = subCats(m.id);
-    return `<option value="${m.id}" ${m.id === selected ? 'selected' : ''}>${esc(m.name)}${rangeText(m) ? ` (${rangeText(m)})` : ''}</option>`
-      + subs.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>&nbsp;&nbsp;› ${esc(s.name)}${rangeText(s) ? ` (${rangeText(s)})` : ''}</option>`).join('');
+    return `<option value="${m.id}" ${m.id === selected ? 'selected' : ''}>${esc(CN(m))}${rangeText(m) ? ` (${rangeText(m)})` : ''}</option>`
+      + subs.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>&nbsp;&nbsp;› ${esc(CN(s))}${rangeText(s) ? ` (${rangeText(s)})` : ''}</option>`).join('');
   }).join('');
 }
 
@@ -164,8 +166,8 @@ async function pageParts() {
   // Category buttons. Main: one at a time, tap it again to see everything. Sub-categories: tap to turn on or off, several at once.
   function filtersHtml() {
     const subs = F.top ? subCats(F.top) : [];
-    return `<div class="chips">${mainCats().map((c) => `<button type="button" class="chip" data-top="${c.id}" aria-pressed="${F.top === c.id}">${esc(c.name)}</button>`).join('')}</div>
-      ${subs.length ? `<div class="chips sub-chips">${subs.map((c) => `<button type="button" class="chip" data-sub="${c.id}" aria-pressed="${F.subs.includes(c.id)}">${esc(c.name)}</button>`).join('')}</div>` : ''}
+    return `<div class="chips">${mainCats().map((c) => `<button type="button" class="chip" data-top="${c.id}" aria-pressed="${F.top === c.id}">${esc(CN(c))}</button>`).join('')}</div>
+      ${subs.length ? `<div class="chips sub-chips">${subs.map((c) => `<button type="button" class="chip" data-sub="${c.id}" aria-pressed="${F.subs.includes(c.id)}">${esc(CN(c))}</button>`).join('')}</div>` : ''}
       ${F.arch ? `<p class="note">🗄 ${t('Showing archived parts')} · <button type="button" class="btn-plain" data-arch-off>${t('Back to normal')}</button></p>` : ''}`;
   }
   document.getElementById('filters').onclick = (ev) => {
@@ -1068,7 +1070,7 @@ function exportPanel(formEl) {
     <div class="actions"><button type="button" class="ybox small" data-act="xlsx">⬇ ${t('Download all (Excel .xlsx)')}</button></div>
     <p class="note">${t('Google Sheets: open drive.google.com, upload the file, then open it (or File → Import → Upload → "Replace spreadsheet"). Your own colours and bold text are not kept: the file has the app\'s own simple styling.')}</p>
     <details><summary>${t('One main category as CSV')}</summary>
-    <label>${t('Main category')}<select name="cat">${mains.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select></label>
+    <label>${t('Main category')}<select name="cat">${mains.map((m) => `<option value="${m.id}">${esc(CN(m))}</option>`).join('')}</select></label>
     <div class="actions"><button type="button" class="btn-plain" data-act="csv">${t('Download CSV')}</button></div></details>
     <div class="actions"><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div></div>`;
   formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1711,8 +1713,8 @@ async function pageCounts(id) {
   formEl.innerHTML = `<form class="panel" novalidate><h2>${t('Start a count')}</h2>
     <p class="note">${t('Count the whole warehouse, or tap one or more categories. A main category includes its sub-categories.')}</p>
     <div class="toggles" data-cats><button type="button" class="tgl" data-all aria-pressed="true">${t('Whole warehouse')}</button></div>
-    ${mainCats().map((m) => `<div class="toggles" data-cats><button type="button" class="tgl" data-c="${m.id}" aria-pressed="false"><b>${esc(m.name)}</b></button>
-      ${subCats(m.id).map((s) => `<button type="button" class="tgl" data-c="${s.id}" data-parent="${m.id}" aria-pressed="false">${esc(s.name)}</button>`).join('')}</div>`).join('')}
+    ${mainCats().map((m) => `<div class="toggles" data-cats><button type="button" class="tgl" data-c="${m.id}" aria-pressed="false"><b>${esc(CN(m))}</b></button>
+      ${subCats(m.id).map((s) => `<button type="button" class="tgl" data-c="${s.id}" data-parent="${m.id}" aria-pressed="false">${esc(CN(s))}</button>`).join('')}</div>`).join('')}
     <label>${t('Note (optional)')}<input name="note" type="text" maxlength="500"></label>
     <div class="actions"><button type="submit" class="ybox small">${t('Start count')}</button>
       <button type="button" class="ybox small white" data-act="found">+ ${t('Add found stock')}</button></div>
@@ -2084,8 +2086,8 @@ function csvDownload(name, head, rows) {
 const chipRow = (key, items, cur) => `<div class="chips no-print">${items.map(([v, l]) => `<button type="button" class="chip" data-r="${key}" data-v="${esc(v)}" aria-pressed="${String(cur) === String(v)}">${esc(t(l))}</button>`).join('')}</div>`;
 function catChips() {
   const subs = R.top ? subCats(R.top) : [];
-  return chipRow('top', [['', 'All bikes & groups'], ...mainCats().map((c) => [c.id, c.name])], R.top)
-    + (subs.length ? chipRow('sub', [['', t('All in {x}', { x: catById(R.top).name })], ...subs.map((c) => [c.id, c.name])], R.sub) : '');
+  return chipRow('top', [['', 'All bikes & groups'], ...mainCats().map((c) => [c.id, CN(c)])], R.top)
+    + (subs.length ? chipRow('sub', [['', t('All in {x}', { x: CN(catById(R.top)) })], ...subs.map((c) => [c.id, CN(c)])], R.sub) : '');
 }
 const inCat = (catId) => (!R.top || topOf(catId) === R.top) && (!R.sub || catId === R.sub);
 const condOk = (used) => R.cond === 'all' || (R.cond === 'used' ? !!used : !used);
@@ -2269,7 +2271,7 @@ async function pageCategories() {
     const mains = mainCats(true).filter((m) => showArch || !m.deleted);
     // a main category's count includes the parts in its sub-categories
     const count = (c) => c.part_count + (c.parent_id ? 0 : subCats(c.id, true).reduce((a, s) => a + s.part_count, 0));
-    const line = (c) => `<span>${esc(c.name)}${rangeText(c) ? ` <small class="note">(${rangeText(c)})</small>` : ''}
+    const line = (c) => `<span>${esc(c.name)}${LANG === 'pt' && c.name_pt ? ` <small class="note">(${esc(c.name_pt)})</small>` : ''}${rangeText(c) ? ` <small class="note">(${rangeText(c)})</small>` : ''}
       <small class="note"> · ${t('{n} parts', { n: count(c) })}</small>${c.deleted ? ` <span class="badge grey">${t('Archived')}</span>` : ''}</span>`;
     const btns = (c, main) => c.deleted
       ? `<button type="button" class="btn-plain" data-act="restore" data-id="${c.id}">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete" data-id="${c.id}">🗑 ${t('Delete')}</button>`
@@ -2286,6 +2288,7 @@ async function pageCategories() {
     formEl.innerHTML = `<form class="panel" novalidate>
       <h2>${isNew ? (parent ? t('New sub-category in {x}', { x: parent.name }) : t('New main category')) : t('Edit category')}</h2>
       <label>${t('Name')} *<input name="name" type="text" maxlength="80" value="${esc(c?.name || '')}"></label>
+      ${isNew ? '' : `<label>${t('Name in Portuguese')} <small class="note">(${t('blank = translate automatically')})</small><input name="name_pt" type="text" maxlength="80" value="${esc(c.name_pt || '')}"></label>`}
       <div class="row2">
         <label>${t('Part ID range from')}<input name="from" type="number" inputmode="numeric" min="0" value="${esc(c?.range_from ?? '')}" placeholder="1000"></label>
         <label>${t('to')}<input name="to" type="number" inputmode="numeric" min="0" value="${esc(c?.range_to ?? '')}" placeholder="1999"></label>
@@ -2308,7 +2311,8 @@ async function pageCategories() {
     };
     f.onsubmit = async (ev) => {
       ev.preventDefault();
-      const body = { name: f.elements.name.value, range_from: f.elements.from.value, range_to: f.elements.to.value, parent_id: parentId || null };
+      const body = { name: f.elements.name.value, range_from: f.elements.from.value, range_to: f.elements.to.value, parent_id: parentId || null,
+        ...(f.elements.name_pt && f.elements.name_pt.value.trim() !== (f.elements.name_pt.defaultValue || '') ? { name_pt: f.elements.name_pt.value.trim() } : {}) };
       try {
         if (isNew) await api('categories', { method: 'POST', body });
         else await api(`categories/${c.id}`, { method: 'PUT', body });
@@ -2391,7 +2395,7 @@ function shopPageSettings(el) {
 
 // Portuguese part names: translate what is missing, a batch at a time (Cloudflare's free daily allowance)
 let TRANSLATING = false;
-async function translateMissing(quiet, onStep) {
+async function translateMissing(quiet, onStep, onDone) {
   if (TRANSLATING) return null;
   TRANSLATING = true;
   let r = { left: 0, done: 0 }, total = 0;
@@ -2402,8 +2406,9 @@ async function translateMissing(quiet, onStep) {
       if (onStep) onStep(r, total);
       if (r.error || !r.left || !r.done) break;
     }
-    if (r.error) toast(t(r.error)); else if (!quiet || total) toast(t('{n} parts translated into Portuguese', { n: total }));
-    await loadParts();
+    if (r.error && !(quiet && total)) toast(t(r.error)); else if (!quiet || total) toast(t('{n} translated into Portuguese', { n: total }));
+    await Promise.all([loadParts(), loadCats()]);
+    if (onDone && total) onDone();
   } catch (e) { if (!quiet) toast(e.message); }
   finally { TRANSLATING = false; }
   return r;
@@ -2414,14 +2419,15 @@ async function ptSettings(el) {
   try { st = await api('translate'); } catch (e) { el.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
   el.innerHTML = `<div class="panel"><h2>${t('Portuguese part names')}</h2>
     <p class="note">${t('Part names and notes are translated into Portuguese automatically when you save or import, using Cloudflare\'s free translation (a daily allowance). In PT-BR the app shows them, and search finds parts in either language. Fix any translation in the part\'s Edit form: your wording is kept.')}</p>
-    <p class="check" data-left>${st.left ? t('{n} parts still need a Portuguese name', { n: st.left }) : t('All parts have a Portuguese name.')}</p>
+    <p class="check" data-left>${st.left ? t('{n} parts and categories still need a Portuguese name', { n: st.left }) : t('All parts and categories have a Portuguese name.')}</p>
     ${st.left ? `<div class="actions"><button type="button" class="ybox small" data-act="go">${t('Translate now')}</button></div>` : ''}</div>`;
   const b = el.querySelector('[data-act=go]');
   if (b) b.onclick = async () => {
     b.disabled = true;
     const leftEl = el.querySelector('[data-left]');
-    await translateMissing(false, (r, total) => { leftEl.textContent = t('{n} translated, {m} to go…', { n: total, m: r.left }); });
-    ptSettings(el);
+    const r = await translateMissing(false, (x, total) => { leftEl.textContent = t('{n} translated, {m} to go…', { n: total, m: x.left }); });
+    await ptSettings(el);
+    if (r && r.error) el.querySelector('.panel').insertAdjacentHTML('beforeend', `<p class="neg">${esc(t(r.error))}</p>`);
   };
 }
 
@@ -2662,8 +2668,10 @@ async function boot() {
   ME = st.user;
   document.body.classList.remove('signed-out');
   document.body.classList.toggle('viewer', isViewer());
-  if (LANG === 'pt') await loadParts().catch(() => {}); // Portuguese part names for every page
+  if (LANG === 'pt') await Promise.all([loadParts(), loadCats()]).catch(() => {}); // Portuguese names for every page
   route();
+  // anything not yet in Portuguese is translated quietly in the background (main login only)
+  if (ME.role === 'owner') setTimeout(() => api('translate').then((r) => { if (r.left) translateMissing(true, null, () => { if (LANG === 'pt') route(); }); }).catch(() => {}), 1500);
 }
 
 const nav = document.getElementById('mnav');
@@ -2710,7 +2718,7 @@ langBtn.addEventListener('click', () => {
   LANG = LANG === 'pt' ? 'en' : 'pt';
   saveSetting('stock-lang', LANG === 'pt' ? 'pt' : '');
   showLang();
-  if (ME && LANG === 'pt') loadParts().catch(() => {}).then(route); else if (ME) route(); else boot();
+  if (ME && LANG === 'pt') Promise.all([loadParts(), loadCats()]).catch(() => {}).then(route); else if (ME) route(); else boot();
 });
 showLang();
 

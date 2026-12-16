@@ -137,8 +137,8 @@ function showParts() {
   const subs = STATE.top ? STATE.cats.filter((c) => c.parent_id === STATE.top) : [];
   app.innerHTML = `${tabs()}
     <input type="search" id="q" placeholder="${esc(t('Search: name, Part ID or SKU'))}" value="${esc(STATE.q)}" style="margin-bottom:14px">
-    <div class="chips"><button type="button" class="chip" data-top="" aria-pressed="${!STATE.top}">${t('All')}</button>${tops.map((c) => `<button type="button" class="chip" data-top="${c.id}" aria-pressed="${STATE.top === c.id}">${esc(c.name)}</button>`).join('')}</div>
-    ${subs.length ? `<div class="chips"><button type="button" class="chip" data-sub="" aria-pressed="${!STATE.sub}">${t('All')}</button>${subs.map((c) => `<button type="button" class="chip" data-sub="${c.id}" aria-pressed="${STATE.sub === c.id}">${esc(c.name)}</button>`).join('')}</div>` : ''}
+    <div class="chips"><button type="button" class="chip" data-top="" aria-pressed="${!STATE.top}">${t('All')}</button>${tops.map((c) => `<button type="button" class="chip" data-top="${c.id}" aria-pressed="${STATE.top === c.id}">${esc(LANG === 'pt' && c.name_pt ? c.name_pt : c.name)}</button>`).join('')}</div>
+    ${subs.length ? `<div class="chips"><button type="button" class="chip" data-sub="" aria-pressed="${!STATE.sub}">${t('All')}</button>${subs.map((c) => `<button type="button" class="chip" data-sub="${c.id}" aria-pressed="${STATE.sub === c.id}">${esc(LANG === 'pt' && c.name_pt ? c.name_pt : c.name)}</button>`).join('')}</div>` : ''}
     <ul class="list shop-list" id="list"></ul>`;
   wireTabs();
   const listEl = app.querySelector('#list');
