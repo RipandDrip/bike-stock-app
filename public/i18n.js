@@ -6,6 +6,9 @@ const PT = {
   'Menu': 'Menu', 'Parts': 'Peças', 'Categories': 'Categorias', 'Settings': 'Configurações',
   'Stock, colours & used': 'Estoque, cores e usadas', 'Bikes, groups & number ranges': 'Bikes, grupos e faixas de números',
   'Shops, backups, history': 'Lojas, backups, histórico', 'Categories, shops, backups': 'Categorias, lojas, backups',
+  'Start fresh': 'Começar do zero', 'Erases every part, photo, stock movement, stock count, order, sent-to-shop record and shop request, so you can import your parts list again. Categories, logins, settings and the change log stay.': 'Apaga todas as peças, fotos, movimentos de estoque, contagens, pedidos, envios às lojas e solicitações das lojas, para você importar a lista de peças de novo. Categorias, logins, configurações e o histórico de alterações ficam.',
+  'Download a backup first.': 'Baixe um backup antes.', 'This cannot be undone from the app.': 'Isso não pode ser desfeito pelo app.', 'Type DELETE to confirm': 'Digite DELETE para confirmar',
+  'Erase parts and stock': 'Apagar peças e estoque', 'Done: {n} parts erased. Categories kept. You can now import your parts list (Parts › ⋯).': 'Pronto: {n} peças apagadas. Categorias mantidas. Agora você pode importar a lista de peças (Peças › ⋯).',
   'Coming next: orders and deliveries, sending to shops, stock counts and reports.': 'Em breve: pedidos e entregas, envio para lojas, contagens de estoque e relatórios.',
   'Loading…': 'Carregando…', 'Start by adding your categories.': 'Comece adicionando suas categorias.', 'Go to Categories': 'Ir para Categorias',
 

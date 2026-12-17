@@ -2689,7 +2689,25 @@ function backupSettings(el) {
         <a class="ybox small white" href="api/backup?photos=1" download>${t('With photos')}</a>
         <a class="ybox small" href="api/backup" download>${t('Download backup')}</a>
       </div></div>
-    <p class="note">${t('Extra safety: Cloudflare can also roll the database back to any minute in the last 7 days.')}</p>`;
+    <p class="note">${t('Extra safety: Cloudflare can also roll the database back to any minute in the last 7 days.')}</p>
+    <div class="panel danger-panel" style="margin-top:18px"><h2>${t('Start fresh')}</h2>
+      <p class="note">${t('Erases every part, photo, stock movement, stock count, order, sent-to-shop record and shop request, so you can import your parts list again. Categories, logins, settings and the change log stay.')}</p>
+      <p class="note"><b>${t('Download a backup first.')}</b> ${t('This cannot be undone from the app.')}</p>
+      <label>${t('Type DELETE to confirm')}<input name="confirm" type="text" autocomplete="off" autocapitalize="characters"></label>
+      <div class="actions end"><button type="button" class="ybox small" data-act="fresh">🗑 ${t('Erase parts and stock')}</button></div>
+      <p class="check" data-out></p></div>`;
+  const box = el.querySelector('.danger-panel');
+  box.querySelector('[data-act="fresh"]').onclick = async () => {
+    const out = box.querySelector('[data-out]');
+    if (box.querySelector('[name="confirm"]').value.trim().toUpperCase() !== 'DELETE') { out.className = 'check bad'; out.textContent = t('Type DELETE to confirm'); return; }
+    try {
+      const r = await api('start-fresh', { method: 'POST', body: { confirm: 'DELETE', scope: 'all' } });
+      out.className = 'check good';
+      out.textContent = t('Done: {n} parts erased. Categories kept. You can now import your parts list (Parts › ⋯).', { n: r.erased.parts });
+      box.querySelector('[name="confirm"]').value = '';
+      PARTS = []; await loadParts().catch(() => {});
+    } catch (e) { out.className = 'check bad'; out.textContent = e.message; }
+  };
 }
 
 async function changeLog(el) {

@@ -1558,6 +1558,22 @@ async function handleChangeLog(url, db) {
 }
 
 // ---------------------------------------------------------------------
+// Start fresh – POST /api/start-fresh { confirm: 'DELETE', scope: 'all' | 'parts' }
+// Erases every part and what hangs off it, so a new parts list can be imported. Categories, logins, settings and the
+// change log stay. 'all' also clears orders, sent-to-shop records and shop requests (they list parts, so would be broken).
+async function startFresh(request, db, who) {
+  if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed');
+  const body = await request.json().catch(() => ({}));
+  if (String(body.confirm || '').trim().toUpperCase() !== 'DELETE') throw new HttpError(400, 'Type DELETE to confirm');
+  const scope = body.scope === 'parts' ? 'parts' : 'all';
+  const tables = ['photos', 'moves', 'count_lines', 'counts', 'variants', 'parts']
+    .concat(scope === 'all' ? ['order_lines', 'deliveries', 'orders', 'shipments', 'request_lines', 'requests'] : []);
+  const counts = {};
+  for (const tb of tables) counts[tb] = (await db.prepare(`SELECT COUNT(*) AS n FROM ${tb}`).first()).n;
+  await db.batch([...tables.map((tb) => db.prepare(`DELETE FROM ${tb}`)), logStmt(db, who, 'backup', 'start-fresh', 'start fresh: erased ' + scope, counts)]);
+  return json({ ok: true, scope, erased: counts });
+}
+
 // Backups – GET /api/backup[?photos=1] downloads everything as one .json.gz file
 // (turn it back into a database with tools/restore.mjs)
 // ---------------------------------------------------------------------
@@ -1909,6 +1925,7 @@ async function handleApi(request, env, ctx) {
       if (parts[1] === 'moves' && request.method === 'GET') return reportMoves(db, url);
       throw new HttpError(404, 'Not found');
     case 'changelog': return handleChangeLog(url, db);
+    case 'start-fresh': return startFresh(request, db, who);
     case 'backup': {
       if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed');
       const b = await buildBackup(db, url.searchParams.get('photos') === '1');
