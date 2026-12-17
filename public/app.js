@@ -152,7 +152,7 @@ async function pageLow(host) {
     <div id="low-body"><p class="note">${t('Loading…')}</p></div>`;
   const body = document.getElementById('low-body');
   try { await Promise.all([loadParts(), CATS.length ? null : loadCats()]); } catch (e) { body.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
-  const rows = PARTS.map((p) => ({ p, l: lowInfo(p) })).filter((x) => x.l);
+  const rows = PARTS.map((p) => ({ p, l: lowInfo(p) })).filter((x) => x.l).sort((x, y) => byName(x.p, y.p));
   const line = ({ p, l }) => `<li class="card low-line" data-no="${esc(p.part_no)}"><div class="head" tabindex="0" role="button"><div>
       <div class="title">${esc(PN(p))}${p.order_name ? ` <span class="ord-name">(${esc(p.order_name)})</span>` : ''}</div>
       <div class="alt">ID: ${esc(p.part_no)} · ${esc(catPath(p.category_id))}</div>
@@ -176,6 +176,7 @@ async function pageLow(host) {
 // top: one main category or '' (all); subs: any number of its sub-categories (none = the whole main category)
 const F = { q: '', top: '', subs: [], arch: false };
 
+const byName = (a, b) => PN(a).localeCompare(PN(b), LANG === 'pt' ? 'pt-BR' : 'en-GB', { sensitivity: 'base', numeric: true });
 // Parts page: tabs Parts and Low stock
 const lowCount = () => PARTS.map(lowInfo).filter((x) => x && x.state === 'order').length;
 function partsTabs(cur) {
@@ -250,7 +251,7 @@ async function pageParts(tab) {
 
   function render() {
     document.getElementById('filters').innerHTML = filtersHtml();
-    const rows = PARTS.filter(matches);
+    const rows = PARTS.filter(matches).sort(byName); // A to Z by the name shown (Portuguese names in PT-BR)
     // stock shown is new stock; used stock is shown as its own small tag
     let units = 0, used = 0, value = 0;
     for (const p of rows) for (const v of liveVariants(p)) { if (v.used) used += v.stock; else units += v.stock; value += v.stock * (costOf(p, v) || 0); }
