@@ -133,8 +133,7 @@ function pageMenu() {
       <a class="ybox" href="#/send"><b>${t('Send to shop')}</b><small>${t('Stock out to the shops')}</small></a>
       <a class="ybox" href="#/counts"><b>${t('Stock counts')}</b><small>${t('Count, compare, correct')}</small></a>
       <a class="ybox" href="#/reports"><b>${t('Reports')}</b><small>${t('Movements, shops, stock, orders')}</small></a>
-      <a class="ybox" href="#/categories"><b>${t('Categories')}</b><small>${t('Bikes, groups & number ranges')}</small></a>
-      <a class="ybox" href="#/settings"><b>${t('Settings')}</b><small>${t('Shops, backups, history')}</small></a>
+      <a class="ybox" href="#/settings"><b>${t('Settings')}</b><small>${t('Categories, shops, backups')}</small></a>
     </nav>
 `;
   loadParts().then(() => {
@@ -193,7 +192,7 @@ async function pageParts() {
   const formEl = document.getElementById('form');
   try { await Promise.all([loadCats(), loadParts()]); } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; return; }
   if (!mainCats().length) {
-    listEl.innerHTML = `<li class="empty">${t('Start by adding your categories.')} <a href="#/categories">${t('Go to Categories')}</a></li>`;
+    listEl.innerHTML = `<li class="empty">${t('Start by adding your categories.')} <a href="#/settings/categories">${t('Go to Categories')}</a></li>`;
     document.getElementById('add').hidden = true;
     document.getElementById('imp').hidden = true;
     document.getElementById('exp').hidden = true;
@@ -2343,9 +2342,9 @@ async function pageReports(tab) {
 }
 
 // ===================== CATEGORIES =====================
-async function pageCategories() {
-  app.innerHTML = `
-    <div class="page-head"><h1>${t('Categories')}</h1><button class="ybox small" id="add" type="button">+ ${t('Main category')}</button></div>
+async function pageCategories(host) {
+  host.innerHTML = `
+    <div class="page-head"><h2>${t('Categories')}</h2><button class="ybox small" id="add" type="button">+ ${t('Main category')}</button></div>
     <p class="note" style="margin-bottom:14px">${t('Main categories (e.g. Eskuta, Premium, Other Bikes, Accessories, Shared) with sub-categories inside. A number range (e.g. 1000–1999) lets the app suggest the next free Part ID.')}</p>
     <div id="form"></div>
     <div id="cats"><p class="note">${t('Loading…')}</p></div>
@@ -2434,11 +2433,12 @@ function tabsHtml(base, items, current) {
     `<button class="tab" role="tab" aria-selected="${key === current}" onclick="location.hash='#/${base}/${key}'">${label}</button>`).join('')}</div>`;
 }
 async function pageSettings(tab) {
-  const tabs = isViewer() ? [['account', t('My account')], ['log', t('Change log')]]
-    : [['shops', t('Shops')], ['logins', t('Logins')], ['pt', t('Portuguese names')], ['gsheet', t('Google Sheet')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
+  const tabs = isViewer() ? [['categories', t('Categories')], ['account', t('My account')], ['log', t('Change log')]]
+    : [['categories', t('Categories')], ['shops', t('Shops')], ['logins', t('Logins')], ['pt', t('Portuguese names')], ['gsheet', t('Google Sheet')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
   const cur = tabs.some(([k]) => k === tab) ? tab : tabs[0][0];
   app.innerHTML = `<h1>${t('Settings')}</h1>${tabsHtml('settings', tabs, cur)}<div id="set-body"></div>`;
   const el = document.getElementById('set-body');
+  if (cur === 'categories') return pageCategories(el);
   if (cur === 'account') return accountSettings(el);
   if (cur === 'backups') return backupSettings(el);
   if (cur === 'log') return changeLog(el);
@@ -2871,7 +2871,7 @@ function route() {
   if (!ME) return boot();
   if (page === 'parts') pageParts();
   else if (page === 'low') pageLow();
-  else if (page === 'categories') pageCategories();
+  else if (page === 'categories') { location.replace('#/settings/categories'); return; }
   else if (page === 'orders') pageOrders();
   else if (page === 'send') pageSend(sub);
   else if (page === 'counts') pageCounts(sub);

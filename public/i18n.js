@@ -5,7 +5,7 @@ const PT = {
   // menu and pages
   'Menu': 'Menu', 'Parts': 'Peças', 'Categories': 'Categorias', 'Settings': 'Configurações',
   'Stock, colours & used': 'Estoque, cores e usadas', 'Bikes, groups & number ranges': 'Bikes, grupos e faixas de números',
-  'Shops, backups, history': 'Lojas, backups, histórico',
+  'Shops, backups, history': 'Lojas, backups, histórico', 'Categories, shops, backups': 'Categorias, lojas, backups',
   'Coming next: orders and deliveries, sending to shops, stock counts and reports.': 'Em breve: pedidos e entregas, envio para lojas, contagens de estoque e relatórios.',
   'Loading…': 'Carregando…', 'Start by adding your categories.': 'Comece adicionando suas categorias.', 'Go to Categories': 'Ir para Categorias',
 
