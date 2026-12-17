@@ -380,6 +380,15 @@ const PT = {
   'Inside {m}. Change the name or number range if you like, then press Update IDs.': 'Dentro de {m}. Mude o nome ou a faixa de números se quiser e toque em Atualizar IDs.',
   '{n} parts go here': '{n} peça(s) vão para cá', 'Update IDs': 'Atualizar IDs', 'Enter a name for each new sub-category': 'Digite um nome para cada subcategoria nova',
   'IDs updated. Check them, then press Proceed again.': 'IDs atualizados. Confira e toque em Continuar de novo.',
+
+  // Google Sheet link
+  'Check my Google Sheet': 'Verificar minha planilha Google', 'Google Sheet': 'Planilha Google', 'Google Sheet settings': 'Configurações da planilha Google',
+  'Link your parts sheet once. Then Parts › ⋯ › Check my Google Sheet shows what changed in the sheet, and you tick what to bring in. The app only reads the sheet and never changes stock.': 'Vincule sua planilha de peças uma vez. Depois, Peças › ⋯ › Verificar minha planilha Google mostra o que mudou na planilha, e você marca o que trazer. O app só lê a planilha e nunca altera o estoque.',
+  '1. In Google Sheets tap Share and add this email as Viewer:': '1. No Google Sheets toque em Compartilhar e adicione este e-mail como Leitor:',
+  'Copy': 'Copiar', 'Copied': 'Copiado', 'Test the link': 'Testar o vínculo', 'Reading the sheet…': 'Lendo a planilha…',
+  'The Google key is not set up yet (Cloudflare secret GOOGLE_SA_KEY). Follow the setup steps first.': 'A chave do Google ainda não está configurada (segredo GOOGLE_SA_KEY no Cloudflare). Siga primeiro os passos de configuração.',
+  '2. Paste the link of the sheet (the address from your browser)': '2. Cole o link da planilha (o endereço do navegador)',
+  'Linked to "{s}". Tabs: {t}': 'Vinculada a "{s}". Abas: {t}',
 };
 
 // Server messages with names or numbers in them

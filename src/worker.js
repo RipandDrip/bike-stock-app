@@ -690,6 +690,73 @@ async function handleRates(db) {
   }
 }
 
+// ---------------------------------------------------------------------
+// Google Sheet link (read only). The app signs in to Google as its own "service account":
+// its key is the Cloudflare secret GOOGLE_SA_KEY (the whole JSON file), and Alex shares the sheet with its email.
+// GET  /api/gsheet        -> { email, sheet_id, sheet_url, ready }
+// PUT  /api/gsheet        { url }  saves which sheet (blank = unlink)
+// POST /api/gsheet/read   -> { title, sheets: [{ name, rows: [[text, ...]] }] }
+// ---------------------------------------------------------------------
+function saKey(env) {
+  if (!env.GOOGLE_SA_KEY) return null;
+  try { const k = JSON.parse(env.GOOGLE_SA_KEY); return k.client_email && k.private_key ? k : null; } catch (e) { return null; }
+}
+const b64urlText = (txt) => b64url(new TextEncoder().encode(txt));
+async function googleToken(k, env) {
+  const pem = k.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64urlText(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = b64urlText(JSON.stringify({ iss: k.client_email, scope: 'https://www.googleapis.com/auth/spreadsheets.readonly', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }));
+  const sig = b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${head}.${claim}`)));
+  const res = await fetch((env.GOOGLE_TEST_BASE || 'https://oauth2.googleapis.com') + '/token', { // GOOGLE_TEST_BASE: local testing only
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${head}.${claim}.${sig}` }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok || !d.access_token) { console.error('google token', res.status, JSON.stringify(d)); throw new HttpError(502, 'Google refused the app\'s key. Check the GOOGLE_SA_KEY secret in Cloudflare.'); }
+  return d.access_token;
+}
+function sheetIdFrom(url) {
+  const m = String(url || '').match(/\/spreadsheets\/d\/([A-Za-z0-9_-]{20,})/) || String(url || '').trim().match(/^([A-Za-z0-9_-]{20,})$/);
+  return m ? m[1] : null;
+}
+async function handleGsheet(request, db, parts, env) {
+  const k = saKey(env);
+  const cfg = await getMetaJson(db, 'gsheet', {});
+  if (parts.length === 1 && request.method === 'GET') return json({ email: k ? k.client_email : null, sheet_id: cfg.id || null, ready: !!(k && cfg.id) });
+  if (parts.length === 1 && request.method === 'PUT') {
+    const body = await request.json().catch(() => ({}));
+    const url = String(body.url || '').trim();
+    if (!url) { await setMetaStmt(db, 'gsheet', {}).run(); return json({ ok: true, sheet_id: null }); }
+    const id = sheetIdFrom(url);
+    if (!id) throw new HttpError(400, 'That doesn\'t look like a Google Sheets link. Copy the address from the sheet in your browser.');
+    await setMetaStmt(db, 'gsheet', { id }).run();
+    return json({ ok: true, sheet_id: id });
+  }
+  if (parts.length === 2 && parts[1] === 'read' && request.method === 'POST') {
+    if (!k) throw new HttpError(400, 'The Google key isn\'t set up yet (Cloudflare secret GOOGLE_SA_KEY).');
+    if (!cfg.id) throw new HttpError(400, 'Link your Google Sheet first (Settings › Google Sheet).');
+    const token = await googleToken(k, env);
+    const base = `${env.GOOGLE_TEST_BASE || 'https://sheets.googleapis.com'}/v4/spreadsheets/${cfg.id}`;
+    const auth = { headers: { authorization: `Bearer ${token}` } };
+    const meta = await fetch(`${base}?fields=properties.title,sheets.properties(title,hidden)`, auth);
+    if (meta.status === 403 || meta.status === 404) throw new HttpError(400, `The app can't open that sheet. In Google Sheets tap Share and add ${k.client_email} as Viewer.`);
+    if (!meta.ok) { console.error('gsheet meta', meta.status, await meta.text()); throw new HttpError(502, 'Google Sheets didn\'t answer. Try again in a minute.'); }
+    const m = await meta.json();
+    const tabs = (m.sheets || []).map((x) => x.properties).filter((p) => !p.hidden).map((p) => p.title);
+    if (!tabs.length) return json({ title: m.properties?.title || '', sheets: [] });
+    const q = tabs.map((tname) => 'ranges=' + encodeURIComponent(`'${tname.replace(/'/g, "''")}'`)).join('&');
+    const vr = await fetch(`${base}/values:batchGet?${q}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`, auth);
+    if (!vr.ok) { console.error('gsheet values', vr.status, await vr.text()); throw new HttpError(502, 'Google Sheets didn\'t answer. Try again in a minute.'); }
+    const v = await vr.json();
+    const sheets = (v.valueRanges || []).map((r, i) => ({ name: tabs[i], rows: (r.values || []).map((row) => row.map((c) => (c === null || c === undefined ? '' : String(c)))) }));
+    return json({ title: m.properties?.title || '', sheets });
+  }
+  throw new HttpError(404, 'Not found');
+}
+
 async function nextFreeId(db, cat) {
   if (cat.range_from === null) return null;
   const { results } = await db.prepare('SELECT CAST(part_no AS INTEGER) AS n FROM parts WHERE CAST(part_no AS INTEGER) BETWEEN ? AND ?')
@@ -1796,12 +1863,13 @@ async function handleApi(request, env, ctx) {
   // Only the main login changes anything. A view-only login (and a shop login, which can't sign in here) can only look.
   if (user.role !== 'owner') {
     if (user.role !== 'viewer') throw new HttpError(403, 'Use the shop page');
-    if (request.method !== 'GET' || ['users', 'backup'].includes(parts[0])) throw new HttpError(403, 'View only: changes are made with the main login');
+    if (request.method !== 'GET' || ['users', 'backup', 'gsheet'].includes(parts[0])) throw new HttpError(403, 'View only: changes are made with the main login');
   }
 
   switch (parts[0]) {
     case 'users': return handleUsers(request, db, parts, user);
     case 'translate': return handleTranslate(request, db, env);
+    case 'gsheet': return handleGsheet(request, db, parts, env);
     case 'rates': if (request.method !== 'GET') throw new HttpError(405, 'Method not allowed'); return handleRates(db);
     case 'settings': return handleSettings(request, db, who);
     case 'categories': return handleCategories(request, db, parts, who);

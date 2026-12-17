@@ -136,7 +136,7 @@ async function pageParts() {
   app.innerHTML = `
     <div class="page-head"><h1>${t('Parts')}</h1><span class="cat-btns"><button class="ybox small white" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
       <button class="ybox small" id="add" type="button">+ ${t('New part')}</button></span></div>
-    <div id="more-row" class="chips" hidden><button class="chip" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="chip" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
+    <div id="more-row" class="chips" hidden><button class="chip" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="chip" id="gs" type="button">🔄 ${t('Check my Google Sheet')}</button><button class="chip" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
       <button type="button" class="chip" id="arch-btn" aria-pressed="${F.arch}">🗄 ${t('Show archived parts')}</button></div>
     <input id="q" type="search" placeholder="${esc(t('Search: name, order name, Part ID or SKU'))}" value="${esc(F.q)}" style="margin-bottom:14px">
     <div id="filters"></div>
@@ -154,6 +154,7 @@ async function pageParts() {
     return;
   }
   document.getElementById('imp').onclick = () => { document.getElementById('more-row').hidden = true; importPanel(formEl, async () => { await loadParts(); render(); }); };
+  document.getElementById('gs').onclick = () => { document.getElementById('more-row').hidden = true; gsheetCheck(formEl, async () => { await loadParts(); render(); }); };
   document.getElementById('exp').onclick = () => { document.getElementById('more-row').hidden = true; exportPanel(formEl); };
   document.getElementById('add').onclick = () => openPartForm(formEl, null, async () => { await loadParts(); render(); });
   const moreRow = document.getElementById('more-row');
@@ -2369,7 +2370,7 @@ function tabsHtml(base, items, current) {
 }
 async function pageSettings(tab) {
   const tabs = isViewer() ? [['account', t('My account')], ['log', t('Change log')]]
-    : [['shops', t('Shops')], ['logins', t('Logins')], ['pt', t('Portuguese names')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
+    : [['shops', t('Shops')], ['logins', t('Logins')], ['pt', t('Portuguese names')], ['gsheet', t('Google Sheet')], ['backups', t('Backups')], ['log', t('Change log')], ['account', t('My account')]];
   const cur = tabs.some(([k]) => k === tab) ? tab : tabs[0][0];
   app.innerHTML = `<h1>${t('Settings')}</h1>${tabsHtml('settings', tabs, cur)}<div id="set-body"></div>`;
   const el = document.getElementById('set-body');
@@ -2378,6 +2379,7 @@ async function pageSettings(tab) {
   if (cur === 'log') return changeLog(el);
   if (cur === 'logins') return loginSettings(el);
   if (cur === 'pt') return ptSettings(el);
+  if (cur === 'gsheet') return gsheetSettings(el);
   return shopSettings(el);
 }
 
@@ -2433,6 +2435,58 @@ async function translateMissing(quiet, onStep, onDone) {
   } catch (e) { if (!quiet) toast(e.message); }
   finally { TRANSLATING = false; }
   return r;
+}
+async function gsheetSettings(el) {
+  el.innerHTML = `<p class="note">${t('Loading…')}</p>`;
+  let st;
+  try { st = await api('gsheet'); } catch (e) { el.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  const link = st.sheet_id ? `https://docs.google.com/spreadsheets/d/${st.sheet_id}/edit` : '';
+  el.innerHTML = `<form class="panel" novalidate><h2>${t('Google Sheet')}</h2>
+    <p class="note">${t('Link your parts sheet once. Then Parts › ⋯ › Check my Google Sheet shows what changed in the sheet, and you tick what to bring in. The app only reads the sheet and never changes stock.')}</p>
+    ${st.email ? `<p>${t('1. In Google Sheets tap Share and add this email as Viewer:')}</p>
+      <p class="copy-line"><code>${esc(st.email)}</code> <button type="button" class="btn-plain" data-act="copy">${t('Copy')}</button></p>`
+      : `<p class="check bad">${t('The Google key is not set up yet (Cloudflare secret GOOGLE_SA_KEY). Follow the setup steps first.')}</p>`}
+    <label>${t('2. Paste the link of the sheet (the address from your browser)')}<input name="url" type="url" inputmode="url" value="${esc(link)}" placeholder="https://docs.google.com/spreadsheets/d/…"></label>
+    <div class="actions"><button type="submit" class="ybox small">${t('Save')}</button>${st.sheet_id ? `<button type="button" class="btn-plain" data-act="test">${t('Test the link')}</button>` : ''}</div>
+    <p data-out></p></form>`;
+  const f = el.querySelector('form'), out = el.querySelector('[data-out]');
+  const cp = el.querySelector('[data-act=copy]');
+  if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(st.email); toast(t('Copied')); } catch (e) { toast(st.email); } };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { await api('gsheet', { method: 'PUT', body: { url: f.elements.url.value } }); toast(t('Saved')); await gsheetSettings(el); } catch (e) { out.className = 'check bad'; out.textContent = e.message; }
+  };
+  const tb = el.querySelector('[data-act=test]');
+  if (tb) tb.onclick = async () => {
+    tb.disabled = true; out.className = 'note'; out.textContent = t('Reading the sheet…');
+    try {
+      const r = await api('gsheet/read', { method: 'POST', body: {} });
+      out.className = 'check good';
+      out.textContent = t('Linked to "{s}". Tabs: {t}', { s: r.title, t: r.sheets.map((x) => x.name).join(', ') });
+    } catch (e) { out.className = 'check bad'; out.textContent = e.message; }
+    tb.disabled = false;
+  };
+}
+// Parts › ⋯ › Check my Google Sheet: reads the linked sheet and runs the same check as importing the downloaded .xlsx
+async function gsheetCheck(formEl, done) {
+  formEl.innerHTML = `<div class="panel"><h2>🔄 ${t('Check my Google Sheet')}</h2><div data-out><p class="note">${t('Reading the sheet…')}</p></div>
+    <div class="actions"><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div></div>`;
+  formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  formEl.querySelector('[data-act=x]').onclick = () => { formEl.innerHTML = ''; };
+  const out = formEl.querySelector('[data-out]');
+  try {
+    const r = await api('gsheet/read', { method: 'POST', body: {} });
+    if (!r.sheets.some((x) => x.rows.length)) throw new Error(t('The file has no rows under the column names'));
+    await loadCats(); await loadParts();
+    await getRates().catch(() => null);
+    const input = { sheets: r.sheets };
+    const res = buildImport(input); res.rerun = (o) => buildImport(input, '', o);
+    if (res.fatal) { out.innerHTML = `<p class="check bad">${esc(res.fatal)}</p>`; return; }
+    out.innerHTML = '';
+    importCheck(res, done, out);
+  } catch (e) {
+    out.innerHTML = `<p class="check bad">${esc(e.message)}</p><p><a href="#/settings/gsheet">${t('Google Sheet settings')}</a></p>`;
+  }
 }
 async function ptSettings(el) {
   el.innerHTML = `<p class="note">${t('Loading…')}</p>`;
