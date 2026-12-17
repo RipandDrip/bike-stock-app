@@ -129,8 +129,7 @@ function pageMenu() {
     <nav class="menu-grid">
       <a class="ybox low-tile" href="#/low"><b>${t('Low stock')}</b><small data-low-sum>${t('Loading…')}</small></a>
       <a class="ybox" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small></a>
-      <a class="ybox" href="#/orders"><b>${t('Orders')}</b><small>${t('Ordered → received')}</small></a>
-      <a class="ybox" href="#/send"><b>${t('Send to shop')}</b><small>${t('Stock out to the shops')}</small></a>
+      <a class="ybox" href="#/turnover"><b>${t('Turnover')}</b><small>${t('Orders in, stock out to the shops')}</small></a>
       <a class="ybox" href="#/counts"><b>${t('Stock counts')}</b><small>${t('Count, compare, correct')}</small></a>
       <a class="ybox" href="#/reports"><b>${t('Reports')}</b><small>${t('Movements, shops, stock, orders')}</small></a>
       <a class="ybox" href="#/settings"><b>${t('Settings')}</b><small>${t('Categories, shops, backups')}</small></a>
@@ -1427,9 +1426,9 @@ const lineName = (l) => `${l.part_no} · ${PN(l)}${l.colour || l.used ? ' – ' 
 // ===================== ORDERS =====================
 const ORDER_STATUS = { open: ['Ordered', 'amber'], part: ['Part received', 'amber'], received: ['Received', 'ok'], closed: ['Closed', 'grey'], archived: ['Archived', 'grey'] };
 let ORDER_FILTER = 'due'; // due, received, closed, or archived (from the ⋯ menu)
-async function pageOrders(openId) {
-  app.innerHTML = `
-    <div class="page-head"><h1>${t('Orders')}</h1><span class="cat-btns"><button class="ybox small white" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
+async function pageOrders(host) {
+  host.innerHTML = `
+    <div class="page-head"><h2>${t('Orders')}</h2><span class="cat-btns"><button class="ybox small white" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
       <button class="ybox small" id="add" type="button">+ ${t('New order')}</button></span></div>
     <div id="more-row" class="chips" hidden><button class="chip" type="button" data-arch>🗄 ${t('Show archived orders')}</button></div>
     <p class="note" style="margin-bottom:12px">${t('Record what was ordered, then tick off each delivery. Only what actually arrives adds stock.')}</p>
@@ -1591,12 +1590,17 @@ function printOrder(o) {
 }
 
 // ===================== SEND TO SHOP =====================
-async function pageSend(tab) {
-  const cur = tab === 'requests' ? 'requests' : 'send';
+// Turnover: Orders, Send to shop and Shop requests as tabs on one page
+function pageTurnover(tab) {
+  const cur = ['orders', 'send', 'requests'].includes(tab) ? tab : 'orders';
   const nNew = BADGE.n;
-  app.innerHTML = `<h1>${t('Send to shop')}</h1>${tabsHtml('send', [['send', t('Send to shop')], ['requests', t('Shop requests') + (nNew ? ` <span class="nbadge">${nNew}</span>` : '')]], cur)}<div id="send-body"></div>`;
-  const el = document.getElementById('send-body');
+  app.innerHTML = `<h1>${t('Turnover')}</h1>${tabsHtml('turnover', [['orders', t('Orders')], ['send', t('Send to shop')], ['requests', t('Shop requests') + (nNew ? ` <span class="nbadge">${nNew}</span>` : '')]], cur)}<div id="turn-body"></div>`;
+  const el = document.getElementById('turn-body');
+  if (cur === 'orders') return pageOrders(el);
   if (cur === 'requests') return pageRequests(el);
+  return pageSend(el);
+}
+async function pageSend(el) {
   if (isViewer()) {
     el.innerHTML = `<h2 class="hist-h">${t('Recently sent')}</h2><ul class="list" id="list"></ul>`;
     return sentList(document.getElementById('list'));
@@ -1643,7 +1647,7 @@ async function pageSend(tab) {
       const r = await api('shipments', { method: 'POST', body: { shop, sent_on: f.elements.date.value, note: f.elements.note.value, confirm,
         lines: lines.map((l) => ({ variant_id: l.variant_id, qty: Number(l.qty) })) } });
       toast(t('{n} sent to {s}', { n: sendNo(r.ship_no), s: SETTINGS.shops[shop] }));
-      pageSend('send');
+      pageTurnover('send');
     } catch (e) {
       if (e.status === 409) {
         warn.innerHTML = `<div class="info"><h3>${t('Not enough in stock')}</h3><ul>${e.data.short.map((x) => `<li>${esc(x.sku)} ${esc(x.name)}: ${t('stock {s}, sending {q}', { s: x.stock, q: x.qty })}</li>`).join('')}</ul>
@@ -1686,7 +1690,7 @@ async function pageRequests(el) {
     const li = document.createElement('li');
     li.className = 'card open';
     newEl.appendChild(li);
-    requestCard(li, r, () => { refreshBadge(); pageSend('requests'); });
+    requestCard(li, r, () => { refreshBadge(); pageTurnover('requests'); });
   }
   el.querySelector('#req-done').onclick = (ev) => { const h = ev.target.closest('.head'); if (!h) return; const d = h.nextElementSibling; d.hidden = !d.hidden; h.setAttribute('aria-expanded', String(!d.hidden)); };
 }
@@ -1771,7 +1775,7 @@ async function refreshBadge() {
   let sm;
   try { sm = await api('requests/summary'); } catch (e) { return; }
   BADGE.n = sm.new || 0; BADGE.c = sm.to_check || 0;
-  const a = nav.querySelector('a[data-page="send"]');
+  const a = nav.querySelector('a[data-page="turnover"]');
   a.textContent = t(a.dataset.label);
   if (BADGE.n) a.insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.n}</span>`);
   const ca = nav.querySelector('a[data-page="counts"]');
@@ -1779,8 +1783,8 @@ async function refreshBadge() {
   if (BADGE.c) ca.insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.c}</span>`);
   const ctile = document.querySelector('.menu-grid a[href="#/counts"] b');
   if (ctile) ctile.innerHTML = esc(t('Stock counts')) + (BADGE.c ? ` <span class="nbadge">${BADGE.c}</span>` : '');
-  const tile = document.querySelector('.menu-grid a[href="#/send"] b');
-  if (tile) tile.innerHTML = esc(t('Send to shop')) + (BADGE.n ? ` <span class="nbadge">${BADGE.n}</span>` : '');
+  const tile = document.querySelector('.menu-grid a[href="#/turnover"] b');
+  if (tile) tile.innerHTML = esc(t('Turnover')) + (BADGE.n ? ` <span class="nbadge">${BADGE.n}</span>` : '');
   if (navigator.setAppBadge) (BADGE.n ? navigator.setAppBadge(BADGE.n) : navigator.clearAppBadge()).catch(() => {});
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshBadge(); });
@@ -2869,7 +2873,7 @@ function showLang() {
   langBtn.textContent = LANG === 'pt' ? 'EN' : 'PT-BR';
   langBtn.title = LANG === 'pt' ? 'Switch to English' : 'Mudar para português';
   nav.querySelectorAll('a[data-page]').forEach((a) => { a.textContent = t(a.dataset.label); });
-  if (typeof BADGE !== 'undefined' && BADGE.n) nav.querySelector('a[data-page="send"]').insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.n}</span>`);
+  if (typeof BADGE !== 'undefined' && BADGE.n) nav.querySelector('a[data-page="turnover"]').insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.n}</span>`);
   if (typeof BADGE !== 'undefined' && BADGE.c) nav.querySelector('a[data-page="counts"]').insertAdjacentHTML('beforeend', ` <span class="nbadge">${BADGE.c}</span>`);
 }
 langBtn.addEventListener('click', () => {
@@ -2890,8 +2894,9 @@ function route() {
   if (page === 'parts') pageParts();
   else if (page === 'low') pageLow();
   else if (page === 'categories') { location.replace('#/settings/categories'); return; }
-  else if (page === 'orders') pageOrders();
-  else if (page === 'send') pageSend(sub);
+  else if (page === 'turnover') pageTurnover(sub);
+  else if (page === 'orders') { location.replace('#/turnover/orders'); return; }
+  else if (page === 'send') { location.replace('#/turnover/' + (sub === 'requests' ? 'requests' : 'send')); return; }
   else if (page === 'counts') pageCounts(sub);
   else if (page === 'reports') pageReports(sub);
   else if (page === 'settings') pageSettings(sub);

@@ -25,14 +25,14 @@ self.addEventListener('push', (ev) => {
       }
     } catch (e) { /* show the plain message */ }
     if (n && self.navigator.setAppBadge) self.navigator.setAppBadge(n).catch(() => {});
-    await self.registration.showNotification(title, { body, icon: 'icon-192.png', tag: 'shop-request', renotify: true, data: { url: './#/send' } });
+    await self.registration.showNotification(title, { body, icon: 'icon-192.png', tag: 'shop-request', renotify: true, data: { url: './#/turnover/requests' } });
   })());
 });
 
 self.addEventListener('notificationclick', (ev) => {
   ev.notification.close();
   ev.waitUntil((async () => {
-    const url = new URL(ev.notification.data?.url || './#/send', self.registration.scope).href;
+    const url = new URL(ev.notification.data?.url || './#/turnover/requests', self.registration.scope).href;
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const w of wins) {
       if (new URL(w.url).pathname.endsWith('/shop.html')) continue;
