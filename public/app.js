@@ -127,8 +127,7 @@ function pageMenu() {
   app.innerHTML = `
     <h1>${t('Menu')}</h1>${isViewer() ? `<p class="info">👁 ${t('View only: you can look at everything, but not change anything.')}</p>` : ''}
     <nav class="menu-grid">
-      <a class="ybox low-tile" href="#/low"><b>${t('Low stock')}</b><small data-low-sum>${t('Loading…')}</small></a>
-      <a class="ybox" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small></a>
+      <a class="ybox low-tile" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small><small data-low-sum></small></a>
       <a class="ybox" href="#/turnover"><b>${t('Turnover')}</b><small>${t('Orders in, stock out to the shops')}</small></a>
       <a class="ybox" href="#/counts"><b>${t('Stock counts')}</b><small>${t('Count, compare, correct')}</small></a>
       <a class="ybox" href="#/reports"><b>${t('Reports')}</b><small>${t('Movements, shops, stock, orders')}</small></a>
@@ -140,14 +139,15 @@ function pageMenu() {
     if (!el) return;
     const l = PARTS.map(lowInfo).filter(Boolean);
     const a = l.filter((x) => x.state === 'order').length, b = l.length - a;
-    el.textContent = l.length ? t('{a} to order · {b} ordered', { a, b }) : t('Nothing low');
+    el.textContent = l.length ? t('Low stock: {a} to order · {b} ordered', { a, b }) : '';
     el.closest('a').classList.toggle('alert', a > 0);
+    if (a > 0) el.closest('a').href = '#/parts/low';
   }).catch(() => {});
 }
 
 // ===================== LOW STOCK =====================
-async function pageLow() {
-  app.innerHTML = `<h1>${t('Low stock')}</h1>
+async function pageLow(host) {
+  host.innerHTML = `
     <p class="note" style="margin-bottom:12px">${t('Parts with Track on, where a colour is at or below its "Low at" number. Turn Track on or off in the part\'s card. A part stays here, tagged Ordered, until the order arrives.')}</p>
     <div id="low-body"><p class="note">${t('Loading…')}</p></div>`;
   const body = document.getElementById('low-body');
@@ -176,9 +176,21 @@ async function pageLow() {
 // top: one main category or '' (all); subs: any number of its sub-categories (none = the whole main category)
 const F = { q: '', top: '', subs: [], arch: false };
 
-async function pageParts() {
-  app.innerHTML = `
-    <div class="page-head"><h1>${t('Parts')}</h1><span class="cat-btns"><button class="ybox small white" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
+// Parts page: tabs Parts and Low stock
+const lowCount = () => PARTS.map(lowInfo).filter((x) => x && x.state === 'order').length;
+function partsTabs(cur) {
+  const n = lowCount();
+  return `<h1>${t('Parts')}</h1>${tabsHtml('parts', [['all', t('All parts')], ['low', t('Low stock') + (n ? ` <span class="nbadge">${n}</span>` : '')]], cur)}`;
+}
+async function pageParts(tab) {
+  if (tab === 'low') {
+    app.innerHTML = partsTabs('low') + '<div id="low-host"></div>';
+    await pageLow(document.getElementById('low-host'));
+    app.querySelector('.tabs').outerHTML = partsTabs('low').replace(/^<h1>.*?<\/h1>/, ''); // parts have loaded now: refresh the tab's number
+    return;
+  }
+  app.innerHTML = partsTabs('all') + `
+    <div class="page-head"><h2>${t('All parts')}</h2><span class="cat-btns"><button class="ybox small white" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
       <button class="ybox small" id="add" type="button">+ ${t('New part')}</button></span></div>
     <div id="more-row" class="chips" hidden><button class="chip" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="chip" id="gs" type="button">🔄 ${t('Check my Google Sheet')}</button><button class="chip" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
       <button type="button" class="chip" id="arch-btn" aria-pressed="${F.arch}">🗄 ${t('Show archived parts')}</button></div>
@@ -190,6 +202,7 @@ async function pageParts() {
   const listEl = document.getElementById('list');
   const formEl = document.getElementById('form');
   try { await Promise.all([loadCats(), loadParts()]); } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; return; }
+  { const tb = app.querySelector('.tabs'); if (tb) tb.outerHTML = partsTabs('all').replace(/^<h1>.*?<\/h1>/, ''); }
   if (!mainCats().length) {
     listEl.innerHTML = `<li class="empty">${t('Start by adding your categories.')} <a href="#/settings/categories">${t('Go to Categories')}</a></li>`;
     document.getElementById('add').hidden = true;
@@ -2891,8 +2904,8 @@ function route() {
     if (a.dataset.page === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   if (!ME) return boot();
-  if (page === 'parts') pageParts();
-  else if (page === 'low') pageLow();
+  if (page === 'parts') pageParts(sub);
+  else if (page === 'low') { location.replace('#/parts/low'); return; }
   else if (page === 'categories') { location.replace('#/settings/categories'); return; }
   else if (page === 'turnover') pageTurnover(sub);
   else if (page === 'orders') { location.replace('#/turnover/orders'); return; }
