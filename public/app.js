@@ -97,6 +97,15 @@ function catPath(id) {
   const p = c.parent_id ? catById(c.parent_id) : null;
   return p ? `${CN(p)} › ${CN(c)}` : CN(c);
 }
+// Position of a category: 1 = first. Main categories among themselves, sub-categories inside their main category.
+const catPos = (c) => (c.parent_id ? subCats(c.parent_id, true) : mainCats(true)).filter((x) => !x.deleted || x.id === c.id).indexOf(c) + 1;
+// Sort key for parts: main category position, then sub-category position (parts sitting directly in the main come first)
+function catRank(id) {
+  const c = catById(id);
+  if (!c) return [9999, 0];
+  const m = c.parent_id ? catById(c.parent_id) : c;
+  return [mainCats(true).indexOf(m), c.parent_id ? subCats(m.id, true).indexOf(c) + 1 : 0];
+}
 const topOf = (id) => { const c = catById(id); return c ? (c.parent_id || c.id) : null; };
 const rangeText = (c) => (c.range_from !== null && c.range_from !== undefined ? `${c.range_from}–${c.range_to}` : '');
 const liveVariants = (p) => p.variants.filter((v) => !v.deleted);
@@ -203,6 +212,9 @@ async function pageParts(tab) {
   const listEl = document.getElementById('list');
   const formEl = document.getElementById('form');
   try { await Promise.all([loadCats(), loadParts()]); } catch (e) { listEl.innerHTML = `<li class="empty">${esc(e.message)}</li>`; return; }
+  // coming to Parts from another page opens the first main category (unless a search was set, e.g. from Low stock)
+  if (PARTS_FRESH && !F.q.trim() && !F.arch) { F.top = mainCats()[0]?.id || ''; F.subs = []; }
+  PARTS_FRESH = false;
   { const tb = app.querySelector('.tabs'); if (tb) tb.outerHTML = partsTabs('all').replace(/^<h1>.*?<\/h1>/, ''); }
   if (!mainCats().length) {
     listEl.innerHTML = `<li class="empty">${t('Start by adding your categories.')} <a href="#/settings/categories">${t('Go to Categories')}</a></li>`;
@@ -251,13 +263,17 @@ async function pageParts(tab) {
 
   function render() {
     document.getElementById('filters').innerHTML = filtersHtml();
-    const rows = PARTS.filter(matches).sort(byName); // A to Z by the name shown (Portuguese names in PT-BR)
+    // grouped by main category, then sub-category (in their order numbers), A to Z inside each group
+    const rank = new Map(PARTS.map((p) => [p.id, catRank(p.category_id)]));
+    const rows = PARTS.filter(matches).sort((a, b) => { const x = rank.get(a.id), y = rank.get(b.id); return x[0] - y[0] || x[1] - y[1] || byName(a, b); });
+    let lastCat = null;
+    const grpHead = (p) => { if (p.category_id === lastCat) return ''; lastCat = p.category_id; return `<li class="grp-h">${esc(catPath(p.category_id))}</li>`; };
     // stock shown is new stock; used stock is shown as its own small tag
     let units = 0, used = 0, value = 0;
     for (const p of rows) for (const v of liveVariants(p)) { if (v.used) used += v.stock; else units += v.stock; value += v.stock * (costOf(p, v) || 0); }
     document.getElementById('totals').textContent = t('{n} parts · {u} in stock · {v} at cost', { n: rows.length, u: units, v: money(value) }) + (used ? ' · ' + t('Used: {n}', { n: used }) : '')
       + (F.q.trim() && (F.top || F.subs.length) ? ' · ' + t('searching all categories') : '');
-    listEl.innerHTML = rows.length ? rows.map((p) => {
+    listEl.innerHTML = rows.length ? rows.map((p) => grpHead(p) + (() => {
       const all = liveVariants(p);
       const vs = all.filter((v) => !v.used);
       const newQ = vs.reduce((a, v) => a + v.stock, 0);
@@ -276,7 +292,7 @@ async function pageParts(tab) {
           <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</span><span class="tags">${lowTags}${usedTag}</span></div>
         </div></div>
         <div class="details" hidden></div></li>`;
-    }).join('') : `<li class="empty">${t('No parts match.')}</li>`;
+    })()).join('') : `<li class="empty">${t('No parts match.')}</li>`;
   }
   render();
 
@@ -2375,7 +2391,7 @@ async function pageCategories(host) {
     const mains = mainCats(true).filter((m) => showArch || !m.deleted);
     // a main category's count includes the parts in its sub-categories
     const count = (c) => c.part_count + (c.parent_id ? 0 : subCats(c.id, true).reduce((a, s) => a + s.part_count, 0));
-    const line = (c) => `<span>${esc(c.name)}${LANG === 'pt' && c.name_pt ? ` <small class="note">(${esc(c.name_pt)})</small>` : ''}${rangeText(c) ? ` <small class="note">(${rangeText(c)})</small>` : ''}
+    const line = (c) => `<span>${c.deleted ? '' : `<b class="cat-pos">${catPos(c)}.</b> `}${esc(c.name)}${LANG === 'pt' && c.name_pt ? ` <small class="note">(${esc(c.name_pt)})</small>` : ''}${rangeText(c) ? ` <small class="note">(${rangeText(c)})</small>` : ''}
       <small class="note"> · ${t('{n} parts', { n: count(c) })}</small>${c.deleted ? ` <span class="badge grey">${t('Archived')}</span>` : ''}</span>`;
     const btns = (c, main) => c.deleted
       ? `<button type="button" class="btn-plain" data-act="restore" data-id="${c.id}">${t('Restore')}</button><button type="button" class="btn-plain btn-danger" data-act="delete" data-id="${c.id}">🗑 ${t('Delete')}</button>`
@@ -2398,6 +2414,8 @@ async function pageCategories(host) {
         <label>${t('to')}<input name="to" type="number" inputmode="numeric" min="0" value="${esc(c?.range_to ?? '')}" placeholder="1999"></label>
       </div>
       <p class="note">${t('Optional. A main category\'s range can include its sub-categories\' ranges; other ranges must not overlap.')}</p>
+      ${isNew ? '' : `<label>${t('Order number')} <small class="note">(${c.parent_id ? t('1 = first inside its main category') : t('1 = first main category')})</small>
+        <input name="position" type="number" inputmode="numeric" min="1" value="${catPos(c)}" style="max-width:120px"></label>`}
       <div class="actions">
         <button type="submit" class="ybox small">${t('Save')}</button>
         <button type="button" class="btn-plain" data-act="cancel">${t('Cancel')}</button>
@@ -2416,6 +2434,7 @@ async function pageCategories(host) {
     f.onsubmit = async (ev) => {
       ev.preventDefault();
       const body = { name: f.elements.name.value, range_from: f.elements.from.value, range_to: f.elements.to.value, parent_id: parentId || null,
+        ...(f.elements.position && f.elements.position.value !== f.elements.position.defaultValue ? { position: f.elements.position.value } : {}),
         ...(f.elements.name_pt && f.elements.name_pt.value.trim() !== (f.elements.name_pt.defaultValue || '') ? { name_pt: f.elements.name_pt.value.trim() } : {}) };
       try {
         if (isNew) await api('categories', { method: 'POST', body });
@@ -2898,6 +2917,7 @@ langBtn.addEventListener('click', () => {
 });
 showLang();
 
+let PARTS_FRESH = false, LAST_PAGE = '';
 function route() {
   const [, page, sub] = (location.hash || '#/').split('/');
   setMenu(false);
@@ -2905,6 +2925,8 @@ function route() {
     if (a.dataset.page === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   if (!ME) return boot();
+  PARTS_FRESH = page === 'parts' && LAST_PAGE !== 'parts';
+  LAST_PAGE = page;
   if (page === 'parts') pageParts(sub);
   else if (page === 'low') { location.replace('#/parts/low'); return; }
   else if (page === 'categories') { location.replace('#/settings/categories'); return; }

@@ -511,6 +511,15 @@ async function handleCategories(request, db, parts, who) {
       ...(ptStmt ? [ptStmt] : []),
       logStmt(db, who, 'categories', id, 'edit', changes(before, c)),
     ]);
+    // position: 1 = first. Main categories are numbered among themselves, sub-categories inside their main category.
+    if (body.position !== undefined && body.position !== null && body.position !== '') {
+      const pos = Math.max(1, Math.round(Number(body.position)) || 1);
+      const { results: sib } = await db.prepare("SELECT id FROM categories WHERE COALESCE(parent_id, '') = ? AND deleted < 2 AND id != ? ORDER BY sort, name COLLATE NOCASE")
+        .bind(before.parent_id || '', id).all();
+      const ids = sib.map((r) => r.id);
+      ids.splice(Math.min(pos - 1, ids.length), 0, id);
+      await db.batch(ids.map((x, i) => db.prepare('UPDATE categories SET sort = ? WHERE id = ?').bind(i + 1, x)));
+    }
     return json({ ok: true });
   }
   if (before.deleted === 2) throw new HttpError(404, 'Category not found');

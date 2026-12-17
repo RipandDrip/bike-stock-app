@@ -1064,3 +1064,8 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .menu-grid .low-tile.alert { background: #c0271d; color: #fff; }
 .menu-grid .low-tile.alert small { color: #fff; }
 .card .row3 .tags .badge, .low-line .badge { white-space: nowrap; }
+
+/* Parts list: a heading for each category group */
+.list .grp-h { list-style: none; font-weight: 800; font-size: .95rem; text-transform: uppercase; letter-spacing: .04em; opacity: .8; margin: 18px 2px 6px; }
+.list .grp-h:first-child { margin-top: 4px; }
+.cat-pos { opacity: .7; }
