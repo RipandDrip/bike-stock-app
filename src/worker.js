@@ -33,7 +33,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '8';
+const SCHEMA_VERSION = '9';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -93,6 +93,10 @@ async function ensureSchema(db) {
   ]);
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
+  // Version 9: low stock alerts. track = 1: watch this part; low_at: a colour (new stock) is low when its stock is at or below this
+  for (const c of ['track INTEGER NOT NULL DEFAULT 0', 'low_at INTEGER']) {
+    try { await db.prepare(`ALTER TABLE parts ADD COLUMN ${c}`).run(); } catch (e) { /* already there */ }
+  }
   // Version 8: Portuguese category names (cat_src = the English name that was translated)
   for (const c of ['name_pt TEXT', 'pt_src TEXT']) {
     try { await db.prepare(`ALTER TABLE categories ADD COLUMN ${c}`).run(); } catch (e) { /* already there */ }
@@ -773,7 +777,7 @@ function moveStmt(db, m, who, now) {
 }
 
 async function listParts(db) {
-  const [p, v, s, ph, lc] = await db.batch([
+  const [p, v, s, ph, lc, oo] = await db.batch([
     db.prepare('SELECT * FROM parts WHERE deleted < 2 ORDER BY CAST(part_no AS INTEGER)'),
     db.prepare('SELECT * FROM variants ORDER BY used, colour COLLATE NOCASE'),
     db.prepare('SELECT variant_id, SUM(qty) AS stock, MAX(at) AS last_move FROM moves GROUP BY variant_id'),
@@ -782,13 +786,17 @@ async function listParts(db) {
     db.prepare(`SELECT cl.variant_id, MAX(COALESCE(cl.decided_at, c.finished_at)) AS at FROM count_lines cl JOIN counts c ON c.id = cl.count_id
       WHERE c.status IN ('done', 'checking') AND cl.counted IS NOT NULL AND (cl.check_status IS NULL OR cl.check_status IN ('applied', 'matched'))
       GROUP BY cl.variant_id`),
+    // still due on open orders, per colour (for the Ordered tag on low stock)
+    db.prepare(`SELECT ol.variant_id, SUM(MAX(0, ol.qty - COALESCE((SELECT SUM(m.qty) FROM moves m WHERE m.type = 'received' AND m.ref_id = ol.id), 0))) AS due
+      FROM order_lines ol JOIN orders o ON o.id = ol.order_id WHERE ol.deleted = 0 AND o.deleted = 0 AND o.closed = 0 GROUP BY ol.variant_id`),
   ]);
+  const onOrder = Object.fromEntries(oo.results.map((r) => [r.variant_id, r.due]));
   const stock = Object.fromEntries(s.results.map((r) => [r.variant_id, r]));
   const counted = Object.fromEntries(lc.results.map((r) => [r.variant_id, r.at]));
   const photo = Object.fromEntries(ph.results.map((r) => [r.part_id, r]));
   const byPart = {};
   for (const x of v.results) {
-    (byPart[x.part_id] ||= []).push({ ...x, stock: stock[x.id]?.stock || 0, last_move: stock[x.id]?.last_move || null, last_counted: counted[x.id] || null });
+    (byPart[x.part_id] ||= []).push({ ...x, stock: stock[x.id]?.stock || 0, last_move: stock[x.id]?.last_move || null, last_counted: counted[x.id] || null, on_order: onOrder[x.id] || 0 });
   }
   return p.results.map((r) => ({ ...r, variants: byPart[r.id] || [], photo_id: photo[r.id]?.photo_id || null, photo_count: photo[r.id]?.n || 0 }));
 }
@@ -879,6 +887,17 @@ async function handleParts(request, db, parts, who, url, env, ctx) {
       : [db.prepare('DELETE FROM photos WHERE part_id = ?').bind(id), db.prepare('DELETE FROM variants WHERE part_id = ?').bind(id), db.prepare('DELETE FROM parts WHERE id = ?').bind(id)];
     await db.batch([...stmts, logStmt(db, who, 'parts', id, 'delete', { part_no: before.part_no, name: before.name, kept_for_history: used })]);
     return json({ ok: true, kept_for_history: used });
+  }
+  // POST /api/parts/<id>/track { track: true|false, low_at: n }  low stock alerts on/off for this part
+  if (parts.length === 3 && request.method === 'POST' && parts[2] === 'track') {
+    const body = await request.json().catch(() => ({}));
+    const track = body.track ? 1 : 0;
+    const lowAt = body.low_at === undefined || body.low_at === null || body.low_at === '' ? (before.low_at ?? 1) : wholeNumber(body.low_at, 'Low at', { min: 0, zero: true });
+    await db.batch([
+      db.prepare('UPDATE parts SET track = ?, low_at = ?, updated_at = ? WHERE id = ?').bind(track, lowAt, now, id),
+      logStmt(db, who, 'parts', id, 'track', { part_no: before.part_no, track, low_at: lowAt }),
+    ]);
+    return json({ ok: true, track, low_at: lowAt });
   }
   if (parts.length === 3 && request.method === 'POST' && (parts[2] === 'archive' || parts[2] === 'restore')) {
     const archive = parts[2] === 'archive';

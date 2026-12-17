@@ -1048,3 +1048,19 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .details .actions .end-btns { display: flex; gap: 10px; align-items: center; }
 .details .actions.stock-btns { flex-wrap: nowrap; gap: 10px; }
 .details .actions.stock-btns .ybox.small { font-size: 13px; padding: .55em .6em; white-space: normal; flex: 1 1 0; min-width: 0; margin: 0; line-height: 1.2; }
+.top nav > :nth-child(8) { --r: 1.2deg; }
+@media (max-width: 1000px) { .top nav.open > :nth-child(8) { animation-delay: .35s; } }
+/* low stock */
+.badge.low-tag { background: #c0271d; color: #fff; }
+.card .row3 .tags { display: flex; gap: 6px; flex: none; align-items: center; }
+.card .row3 .tags .badge { margin: 0; }
+.track-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 4px 0 12px; }
+.track-row .chip[aria-pressed="true"] { background: var(--yellow); color: var(--k); }
+.track-row .low-at { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; margin: 0; }
+.track-row .low-at input { width: 5em; margin: 0; }
+.low-h { margin: 18px 0 8px; }
+.low-line .ord-name { font-weight: 400; color: var(--muted); }
+.low-line .row3 + .row3 { margin-top: 2px; }
+.menu-grid .low-tile.alert { background: #c0271d; color: #fff; }
+.menu-grid .low-tile.alert small { color: #fff; }
+.card .row3 .tags .badge, .low-line .badge { white-space: nowrap; }

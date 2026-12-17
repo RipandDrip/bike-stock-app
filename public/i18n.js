@@ -389,6 +389,14 @@ const PT = {
   'The Google key is not set up yet (Cloudflare secret GOOGLE_SA_KEY). Follow the setup steps first.': 'A chave do Google ainda não está configurada (segredo GOOGLE_SA_KEY no Cloudflare). Siga primeiro os passos de configuração.',
   '2. Paste the link of the sheet (the address from your browser)': '2. Cole o link da planilha (o endereço do navegador)',
   'Linked to "{s}". Tabs: {t}': 'Vinculada a "{s}". Abas: {t}',
+
+  // low stock
+  'Low stock': 'Estoque baixo', '{a} to order · {b} ordered': '{a} para pedir · {b} pedidas', 'Nothing low': 'Nada em falta',
+  'Parts with Track on, where a colour is at or below its "Low at" number. Turn Track on or off in the part\'s card. A part stays here, tagged Ordered, until the order arrives.': 'Peças com Acompanhar ligado, em que uma cor está no número "Baixo em" ou abaixo. Ligue ou desligue Acompanhar no cartão da peça. A peça fica aqui, marcada Pedida, até o pedido chegar.',
+  'low at {n}': 'baixo em {n}', 'Ordered: {n}': 'Pedidas: {n}', 'To order': 'Para pedir', 'Ordered, waiting': 'Pedidas, aguardando',
+  'Nothing to order.': 'Nada para pedir.', 'Nothing on order.': 'Nada pedido.', 'Nothing is low. Only parts with Track on are watched.': 'Nada está baixo. Só peças com Acompanhar ligado são observadas.',
+  'Low': 'Baixo', 'Track': 'Acompanhar', 'On': 'Ligado', 'Off': 'Desligado', 'Low at': 'Baixo em',
+  'Show archived orders': 'Mostrar pedidos arquivados', 'Archived orders': 'Pedidos arquivados',
 };
 
 // Server messages with names or numbers in them

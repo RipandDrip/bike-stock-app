@@ -102,6 +102,16 @@ const rangeText = (c) => (c.range_from !== null && c.range_from !== undefined ? 
 const liveVariants = (p) => p.variants.filter((v) => !v.deleted);
 const versionName = (v) => [v.colour || (v.used ? '' : t('No colour')), v.used ? t('Used') : ''].filter(Boolean).join(' · ');
 const costOf = (p, v) => (v.cost_pence ?? p.cost_pence);
+// Low stock: only parts with Track on. A colour (new stock) is low at or below the part's "Low at" number.
+// state 'order' = something low is not on an open order yet; 'ordered' = everything low is already on order
+function lowInfo(p) {
+  if (!p.track || p.deleted) return null;
+  const at = p.low_at ?? 1;
+  const low = liveVariants(p).filter((v) => !v.used && v.stock <= at);
+  if (!low.length) return null;
+  return { low, at, state: low.every((v) => v.on_order > 0) ? 'ordered' : 'order' };
+}
+const onOrderQty = (p) => liveVariants(p).filter((v) => !v.used).reduce((a, v) => a + (v.on_order || 0), 0);
 
 // Category picker: main categories, with their sub-categories underneath
 function catOptions(selected) {
@@ -117,6 +127,7 @@ function pageMenu() {
   app.innerHTML = `
     <h1>${t('Menu')}</h1>${isViewer() ? `<p class="info">👁 ${t('View only: you can look at everything, but not change anything.')}</p>` : ''}
     <nav class="menu-grid">
+      <a class="ybox low-tile" href="#/low"><b>${t('Low stock')}</b><small data-low-sum>${t('Loading…')}</small></a>
       <a class="ybox" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small></a>
       <a class="ybox" href="#/orders"><b>${t('Orders')}</b><small>${t('Ordered → received')}</small></a>
       <a class="ybox" href="#/send"><b>${t('Send to shop')}</b><small>${t('Stock out to the shops')}</small></a>
@@ -126,6 +137,41 @@ function pageMenu() {
       <a class="ybox" href="#/settings"><b>${t('Settings')}</b><small>${t('Shops, backups, history')}</small></a>
     </nav>
 `;
+  loadParts().then(() => {
+    const el = app.querySelector('[data-low-sum]');
+    if (!el) return;
+    const l = PARTS.map(lowInfo).filter(Boolean);
+    const a = l.filter((x) => x.state === 'order').length, b = l.length - a;
+    el.textContent = l.length ? t('{a} to order · {b} ordered', { a, b }) : t('Nothing low');
+    el.closest('a').classList.toggle('alert', a > 0);
+  }).catch(() => {});
+}
+
+// ===================== LOW STOCK =====================
+async function pageLow() {
+  app.innerHTML = `<h1>${t('Low stock')}</h1>
+    <p class="note" style="margin-bottom:12px">${t('Parts with Track on, where a colour is at or below its "Low at" number. Turn Track on or off in the part\'s card. A part stays here, tagged Ordered, until the order arrives.')}</p>
+    <div id="low-body"><p class="note">${t('Loading…')}</p></div>`;
+  const body = document.getElementById('low-body');
+  try { await Promise.all([loadParts(), CATS.length ? null : loadCats()]); } catch (e) { body.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
+  const rows = PARTS.map((p) => ({ p, l: lowInfo(p) })).filter((x) => x.l);
+  const line = ({ p, l }) => `<li class="card low-line" data-no="${esc(p.part_no)}"><div class="head" tabindex="0" role="button"><div>
+      <div class="title">${esc(PN(p))}${p.order_name ? ` <span class="ord-name">(${esc(p.order_name)})</span>` : ''}</div>
+      <div class="alt">ID: ${esc(p.part_no)} · ${esc(catPath(p.category_id))}</div>
+      ${l.low.map((v) => `<div class="sub row3"><span>${v.colour ? esc(versionName(v)) + ': ' : ''}${t('Stock: {n}', { n: v.stock })} · ${t('low at {n}', { n: l.at })}</span>${v.on_order ? `<span class="badge amber">${t('Ordered: {n}', { n: v.on_order })}</span>` : ''}</div>`).join('')}
+    </div></div></li>`;
+  const toOrder = rows.filter((x) => x.l.state === 'order'), ordered = rows.filter((x) => x.l.state === 'ordered');
+  body.innerHTML = !rows.length ? `<p class="check good">${t('Nothing is low. Only parts with Track on are watched.')}</p>` : `
+    <h2 class="low-h">🛒 ${t('To order')} (${toOrder.length})</h2>
+    <ul class="list">${toOrder.length ? toOrder.map(line).join('') : `<li class="empty">${t('Nothing to order.')}</li>`}</ul>
+    <h2 class="low-h">📦 ${t('Ordered, waiting')} (${ordered.length})</h2>
+    <ul class="list">${ordered.length ? ordered.map(line).join('') : `<li class="empty">${t('Nothing on order.')}</li>`}</ul>`;
+  body.onclick = (ev) => {
+    const c = ev.target.closest('.low-line');
+    if (!c) return;
+    F.q = c.dataset.no; F.top = ''; F.subs = []; F.arch = false;
+    location.hash = '#/parts';
+  };
 }
 
 // ===================== PARTS =====================
@@ -209,11 +255,13 @@ async function pageParts() {
       const usedTag = usedVs.length ? `<span class="badge used-tag">${t('Used: {n}', { n: usedQ })}</span>` : '';
       const thumb = p.photo_id ? `<img class="thumb" src="api/photos/${esc(p.photo_id)}?size=thumb" alt="" loading="lazy">` : '<div class="thumb none"></div>';
       const neg = all.some((v) => v.stock < 0);
+      const li = lowInfo(p), oq = onOrderQty(p);
+      const lowTags = (li ? `<span class="badge low-tag">${t('Low')}</span>` : '') + (oq ? `<span class="badge amber">${t('Ordered')}</span>` : '');
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
           <div class="title">${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
           <div class="alt">ID: ${esc(p.part_no)} · ${t('Cost')}: ${money(p.cost_pence)} · ${t('Sell')}: ${money(p.sell_pence)}</div>
-          <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</span>${usedTag}</div>
+          <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</span><span class="tags">${lowTags}${usedTag}</span></div>
         </div></div>
         <div class="details" hidden></div></li>`;
     }).join('') : `<li class="empty">${t('No parts match.')}</li>`;
@@ -262,6 +310,10 @@ function partDetails(el, p, refresh, formEl, render) {
       ${PNOTES(p) ? `<div class="wide"><b>${t('Notes')}</b><span>${esc(PNOTES(p))}</span></div>` : ''}
       ${p.name_pt || p.notes_pt ? `<div class="wide"><b>${LANG === 'pt' ? t('In English') : t('In Portuguese')}</b><span>${esc(LANG === 'pt' ? p.name : p.name_pt || '')}${(LANG === 'pt' ? p.notes : p.notes_pt) ? `<br><small class="note">${esc(LANG === 'pt' ? p.notes : p.notes_pt)}</small>` : ''}</span></div>` : ''}
     </div>
+    ${p.deleted ? '' : `<div class="track-row">
+      <button type="button" class="chip" data-act="track" aria-pressed="${p.track ? 'true' : 'false'}" ${isViewer() ? 'disabled' : ''}>🔔 ${t('Track')}: ${p.track ? t('On') : t('Off')}</button>
+      ${p.track ? `<label class="low-at">${t('Low at')}<input type="number" inputmode="numeric" min="0" step="1" data-low value="${p.low_at ?? 1}" ${isViewer() ? 'disabled' : ''}></label>` : ''}
+    </div>`}
     <table class="vt"><thead><tr><th>${t('Version')}</th><th>SKU</th><th class="num">${t('Stock')}</th><th class="num">${t('Cost')}</th></tr></thead>
       <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}<br><small class="note">${v.last_counted ? t('Last counted {d}', { d: niceDate(v.last_counted.slice(0, 10)) }) : t('Never counted')}</small></td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td></tr>`).join('')}</tbody></table>
     <div class="photo-row">
@@ -284,6 +336,10 @@ function partDetails(el, p, refresh, formEl, render) {
     }).catch(() => {});
   }
   const sub = el.querySelector('.sub-form');
+  const lowIn = el.querySelector('[data-low]');
+  if (lowIn) lowIn.onchange = async () => {
+    try { await api(`parts/${p.id}/track`, { method: 'POST', body: { track: true, low_at: lowIn.value } }); toast(t('Saved')); await refresh(); } catch (e) { toast(e.message); }
+  };
   const cam = el.querySelector('[data-cam]');
   if (cam) cam.onchange = async () => {
     const file = cam.files[0];
@@ -296,6 +352,10 @@ function partDetails(el, p, refresh, formEl, render) {
     const act = ev.target.closest('[data-act]')?.dataset.act;
     if (!act || act === 'photo') return;
     if (act === 'edit') return editInPlace(el, p, refresh);
+    if (act === 'track') {
+      try { await api(`parts/${p.id}/track`, { method: 'POST', body: { track: !p.track, low_at: p.low_at ?? 1 } }); await refresh(); } catch (e) { toast(e.message); }
+      return;
+    }
     if (act === 'used') return usedForm(sub, p, refresh);
     if (act === 'adjust') return adjustForm(sub, p, refresh);
     if (act === 'hist') return partHistory(sub, p);
@@ -1367,10 +1427,12 @@ const lineName = (l) => `${l.part_no} · ${PN(l)}${l.colour || l.used ? ' – ' 
 
 // ===================== ORDERS =====================
 const ORDER_STATUS = { open: ['Ordered', 'amber'], part: ['Part received', 'amber'], received: ['Received', 'ok'], closed: ['Closed', 'grey'], archived: ['Archived', 'grey'] };
-let ORDER_FILTER = 'due';
+let ORDER_FILTER = 'due'; // due, received, closed, or archived (from the ⋯ menu)
 async function pageOrders(openId) {
   app.innerHTML = `
-    <div class="page-head"><h1>${t('Orders')}</h1><button class="ybox small" id="add" type="button">+ ${t('New order')}</button></div>
+    <div class="page-head"><h1>${t('Orders')}</h1><span class="cat-btns"><button class="ybox small white" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
+      <button class="ybox small" id="add" type="button">+ ${t('New order')}</button></span></div>
+    <div id="more-row" class="chips" hidden><button class="chip" type="button" data-arch>🗄 ${t('Show archived orders')}</button></div>
     <p class="note" style="margin-bottom:12px">${t('Record what was ordered, then tick off each delivery. Only what actually arrives adds stock.')}</p>
     <div id="filters"></div>
     <div id="form"></div>
@@ -1383,8 +1445,8 @@ async function pageOrders(openId) {
   }
   function render() {
     const chip = (k, l) => `<button type="button" class="chip" data-f="${k}" aria-pressed="${ORDER_FILTER === k}">${esc(l)}</button>`;
-    document.getElementById('filters').innerHTML = `<div class="chips">${chip('due', t('Still due'))}${chip('received', t('Received'))}${chip('closed', t('Closed'))}${chip('all', t('All'))}${chip('archived', t('Archived'))}</div>`;
-    const rows = orders.filter((o) => ORDER_FILTER === 'all' ? o.status !== 'archived' : ORDER_FILTER === 'due' ? ['open', 'part'].includes(o.status) : o.status === ORDER_FILTER);
+    document.getElementById('filters').innerHTML = `<div class="chips">${chip('due', t('Still due'))}${chip('received', t('Received'))}${chip('closed', t('Closed'))}</div>${ORDER_FILTER === 'archived' ? `<p class="note">🗄 ${t('Archived orders')}</p>` : ''}`;
+    const rows = orders.filter((o) => ORDER_FILTER === 'due' ? ['open', 'part'].includes(o.status) : o.status === ORDER_FILTER);
     listEl.innerHTML = rows.length ? rows.map((o) => {
       const [st, cls] = ORDER_STATUS[o.status];
       const diff = o.received - o.ordered;
@@ -1397,6 +1459,9 @@ async function pageOrders(openId) {
   }
   document.getElementById('filters').onclick = (ev) => { const b = ev.target.closest('[data-f]'); if (b) { ORDER_FILTER = b.dataset.f; render(); } };
   document.getElementById('add').onclick = () => orderForm(formEl, null, load);
+  const moreRow = document.getElementById('more-row');
+  document.getElementById('more').onclick = (ev) => { moreRow.hidden = !moreRow.hidden; ev.currentTarget.setAttribute('aria-expanded', String(!moreRow.hidden)); };
+  moreRow.querySelector('[data-arch]').onclick = () => { moreRow.hidden = true; ORDER_FILTER = 'archived'; render(); };
   listEl.addEventListener('click', (ev) => { const h = ev.target.closest('.head'); if (h) toggle(h.closest('.card')); });
   listEl.addEventListener('keydown', (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList.contains('head')) { ev.preventDefault(); toggle(ev.target.closest('.card')); } });
   function toggle(card) {
@@ -2805,6 +2870,7 @@ function route() {
   });
   if (!ME) return boot();
   if (page === 'parts') pageParts();
+  else if (page === 'low') pageLow();
   else if (page === 'categories') pageCategories();
   else if (page === 'orders') pageOrders();
   else if (page === 'send') pageSend(sub);
