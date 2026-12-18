@@ -1071,3 +1071,6 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .cat-pos { opacity: .7; }
 .imp-cur { margin: 10px 0 14px; }
 .imp-cur .toggles { margin: 6px 0 4px; }
+.vrow .vprices { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: -2px; }
+.vrow .vprices label { font-size: .8rem; margin: 0; }
+.vrow .vprices input { margin-top: 2px; }

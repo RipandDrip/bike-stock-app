@@ -135,8 +135,16 @@ function catRank(id) {
 const topOf = (id) => { const c = catById(id); return c ? (c.parent_id || c.id) : null; };
 const rangeText = (c) => (c.range_from !== null && c.range_from !== undefined ? `${c.range_from}–${c.range_to}` : '');
 const liveVariants = (p) => p.variants.filter((v) => !v.deleted);
-const versionName = (v) => [v.colour || (v.used ? '' : t('No colour')), v.used ? t('Used') : ''].filter(Boolean).join(' · ');
+const versionName = (v) => [v.colour || (v.used ? '' : t('No type')), v.used ? t('Used') : ''].filter(Boolean).join(' · ');
 const costOf = (p, v) => (v.cost_pence ?? p.cost_pence);
+const sellOf = (p, v) => (v.sell_pence ?? p.sell_pence);
+// "£5.00" or "£5.00–£9.00" when the part's types have different prices
+function priceSpan(p, of) {
+  const xs = liveVariants(p).filter((v) => !v.used).map((v) => of(p, v)).filter((x) => x !== null && x !== undefined);
+  if (!xs.length) return money(of === costOf ? p.cost_pence : p.sell_pence);
+  const lo = Math.min(...xs), hi = Math.max(...xs);
+  return lo === hi ? money(lo) : `${money(lo)}–${money(hi)}`;
+}
 // Low stock: only parts with Track on. A colour (new stock) is low at or below the part's "Low at" number.
 // state 'order' = something low is not on an open order yet; 'ordered' = everything low is already on order
 function lowInfo(p) {
@@ -162,7 +170,7 @@ function pageMenu() {
   app.innerHTML = `
     <h1>${t('Menu')}</h1>${isViewer() ? `<p class="info">👁 ${t('View only: you can look at everything, but not change anything.')}</p>` : ''}
     <nav class="menu-grid">
-      <a class="ybox low-tile" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, colours & used')}</small><small data-low-sum></small></a>
+      <a class="ybox low-tile" href="#/parts"><b>${t('Parts')}</b><small>${t('Stock, types & used')}</small><small data-low-sum></small></a>
       <a class="ybox" href="#/turnover"><b>${t('Turnover')}</b><small>${t('Orders in, stock out to the shops')}</small></a>
       <a class="ybox" href="#/counts"><b>${t('Stock counts')}</b><small>${t('Count, compare, correct')}</small></a>
       <a class="ybox" href="#/reports"><b>${t('Reports')}</b><small>${t('Movements, shops, stock, orders')}</small></a>
@@ -183,7 +191,7 @@ function pageMenu() {
 // ===================== LOW STOCK =====================
 async function pageLow(host) {
   host.innerHTML = `
-    <p class="note" style="margin-bottom:12px">${t('Parts with Track on, where a colour is at or below its "Low at" number. Turn Track on or off in the part\'s card. A part stays here, tagged Ordered, until the order arrives.')}</p>
+    <p class="note" style="margin-bottom:12px">${t('Parts with Track on, where a type is at or below its "Low at" number. Turn Track on or off in the part\'s card. A part stays here, tagged Ordered, until the order arrives.')}</p>
     <div id="low-body"><p class="note">${t('Loading…')}</p></div>`;
   const body = document.getElementById('low-body');
   try { await Promise.all([loadParts(), CATS.length ? null : loadCats()]); } catch (e) { body.innerHTML = `<p class="note">${esc(e.message)}</p>`; return; }
@@ -314,8 +322,8 @@ async function pageParts(tab) {
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
           <div class="title">${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>
-          <div class="alt">ID: ${esc(p.part_no)} · ${t('Cost')}: ${money(p.cost_pence)} · ${t('Sell')}: ${money(p.sell_pence)}</div>
-          <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} colours', { n: vs.length }) : ''}</span><span class="tags">${lowTags}${usedTag}</span></div>
+          <div class="alt">ID: ${esc(p.part_no)} · ${t('Cost')}: ${priceSpan(p, costOf)} · ${t('Sell')}: ${priceSpan(p, sellOf)}</div>
+          <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${esc(stockTxt)}${vs.length > 1 ? ' · ' + t('{n} types', { n: vs.length }) : ''}</span><span class="tags">${lowTags}${usedTag}</span></div>
         </div></div>
         <div class="details" hidden></div></li>`;
     })()).join('') : `<li class="empty">${t('No parts match.')}</li>`;
@@ -368,8 +376,8 @@ function partDetails(el, p, refresh, formEl, render) {
       <button type="button" class="chip" data-act="track" aria-pressed="${p.track ? 'true' : 'false'}" ${isViewer() ? 'disabled' : ''}>🔔 ${t('Track')}: ${p.track ? t('On') : t('Off')}</button>
       ${p.track ? `<label class="low-at">${t('Low at')}<input type="number" inputmode="numeric" min="0" step="1" data-low value="${p.low_at ?? 1}" ${isViewer() ? 'disabled' : ''}></label>` : ''}
     </div>`}
-    <table class="vt"><thead><tr><th>${t('Version')}</th><th>SKU</th><th class="num">${t('Stock')}</th><th class="num">${t('Cost')}</th></tr></thead>
-      <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}<br><small class="note">${v.last_counted ? t('Last counted {d}', { d: niceDate(v.last_counted.slice(0, 10)) }) : t('Never counted')}</small></td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td></tr>`).join('')}</tbody></table>
+    <table class="vt"><thead><tr><th>${t('Type')}</th><th>SKU</th><th class="num">${t('Stock')}</th><th class="num">${t('Cost')}</th><th class="num">${t('Sell')}</th></tr></thead>
+      <tbody>${vs.map((v) => `<tr><td>${esc(versionName(v))}<br><small class="note">${v.last_counted ? t('Last counted {d}', { d: niceDate(v.last_counted.slice(0, 10)) }) : t('Never counted')}</small></td><td>${esc(v.sku)}</td><td class="num${v.stock < 0 ? ' neg' : ''}">${v.stock}</td><td class="num">${money(costOf(p, v))}</td><td class="num">${money(sellOf(p, v))}</td></tr>`).join('')}</tbody></table>
     <div class="photo-row">
       ${p.photo_count ? '<div class="det-photos"></div>' : ''}
       ${p.deleted ? '' : `<label class="ybox small white file-btn" data-act="photo">📷 ${t('Take photo')}<input type="file" accept="image/*" capture="environment" hidden data-cam></label>`}
@@ -433,7 +441,7 @@ function usedForm(el, p, done) {
   const usedOf = (colour) => liveVariants(p).find((v) => v.used && (v.colour || '').toLowerCase() === (colour || '').toLowerCase());
   el.innerHTML = `<form class="panel" novalidate>
     <h2>${t('Add used stock')}</h2>
-    ${news.length > 1 || news[0]?.colour ? `<label>${t('Colour')}<select name="colour">${news.map((v) => `<option value="${esc(v.colour || '')}">${esc(v.colour || t('No colour'))}</option>`).join('')}</select></label>` : ''}
+    ${news.length > 1 || news[0]?.colour ? `<label>${t('Type')}<select name="colour">${news.map((v) => `<option value="${esc(v.colour || '')}">${esc(v.colour || t('No type'))}</option>`).join('')}</select></label>` : ''}
     <p class="note" data-info></p>
     <label>${t('How many')}<input name="qty" type="number" inputmode="numeric" min="1" step="1" style="max-width:160px"></label>
     <p class="note">${t('Cost: the part\'s own cost price ({c}), as it was bought new.', { c: money(p.cost_pence) })}</p>
@@ -527,7 +535,7 @@ async function partHistory(el, p) {
 // One readable line for a change-log entry
 const LOG_TABLE = { counts: 'Stock count', orders: 'Order', deliveries: 'Delivery', shipments: 'Sent to shop', parts: 'Part', variants: 'Version', categories: 'Category', photos: 'Photo', moves: 'Stock', settings: 'Settings', users: 'Account', backup: 'Backup' };
 const FIELD_NAME = { part_no: 'Part ID', name: 'Name', order_name: 'Order name', category_id: 'Category', cost_pence: 'Cost price', sell_pence: 'Sell price',
-  notes: 'Notes', colour: 'Colour', sku: 'SKU', range_from: 'Range from', range_to: 'Range to', shops: 'Shops' };
+  notes: 'Notes', colour: 'Type', sku: 'SKU', range_from: 'Range from', range_to: 'Range to', shops: 'Shops' };
 function logVal(k, v) {
   if (v === null || v === undefined || v === '') return '–';
   if (k.endsWith('_pence')) return money(v);
@@ -567,11 +575,14 @@ function openPartForm(formEl, p, done, onCancel) {
   const isNew = !p;
   const vs = isNew ? [] : liveVariants(p);
   const row = (v = {}) => `<div class="vrow" data-vid="${v.id || ''}" data-used="${v.used ? 1 : 0}">
-      <input name="v_colour" type="text" maxlength="60" placeholder="${esc(v.used ? t('Used') : t('Colour (blank = no colour)'))}" value="${esc(v.colour || '')}" aria-label="${esc(t('Colour'))}">
+      <input name="v_colour" type="text" maxlength="60" placeholder="${esc(v.used ? t('Used') : t('Type (blank = no type)'))}" value="${esc(v.colour || '')}" aria-label="${esc(t('Type'))}">
       <input name="v_sku" type="text" maxlength="60" placeholder="SKU" value="${esc(v.sku || '')}" aria-label="SKU">
-      ${isNew ? `<input name="v_qty" type="number" inputmode="numeric" min="0" step="1" placeholder="${esc(t('Qty'))}" aria-label="${esc(t('Starting quantity'))}">`
-        : v.used ? `<input name="v_cost" type="text" inputmode="decimal" placeholder="£" value="${penceIn(v.cost_pence)}" aria-label="${esc(t('Cost price'))}">` : '<span></span>'}
+      ${isNew ? `<input name="v_qty" type="number" inputmode="numeric" min="0" step="1" placeholder="${esc(t('Qty'))}" aria-label="${esc(t('Starting quantity'))}">` : '<span></span>'}
       <button type="button" class="x" data-act="v-del" aria-label="${esc(t('Remove'))}">×</button>
+      <div class="vprices">
+        <label>${t('Cost £')}<input name="v_cost" type="text" inputmode="decimal" placeholder="${esc(t('= part'))}" value="${penceIn(v.cost_pence)}"></label>
+        ${v.used ? '<span></span>' : `<label>${t('Sell £')}<input name="v_sell" type="text" inputmode="decimal" placeholder="${esc(t('= part'))}" value="${penceIn(v.sell_pence)}"></label>`}
+      </div>
     </div>`;
   formEl.innerHTML = `<form class="panel" novalidate>
       <h2>${isNew ? t('New part') : t('Edit part')}</h2>
@@ -597,11 +608,11 @@ function openPartForm(formEl, p, done, onCancel) {
         <label>${t('Notes in Portuguese')}<textarea name="notes_pt" rows="2" maxlength="2000">${esc(p?.notes_pt || '')}</textarea></label>
         <p class="note">${t('Filled in automatically when you save. If you change it, the app keeps your wording. Clear both boxes to let the app translate again.')}</p>
       </details>
-      <fieldset class="box"><legend>${t('Colours and SKUs')}</legend>
-        <p class="note">${isNew ? t('One line per colour, each with its own stock. No colours? Leave the colour blank. SKU fills in by itself if left empty.')
+      <fieldset class="box"><legend>${t('Types and SKUs')}</legend>
+        <p class="note">${isNew ? t('One line per type (colour, size…), each with its own stock and prices. Only one type? Leave it blank. SKU fills in by itself if left empty.')
           : t('Each line is counted separately. Used versions are added with "Add used stock".')}</p>
         <div class="vrows">${(isNew ? [{}] : vs).map(row).join('')}</div>
-        <button type="button" class="btn-plain" data-act="v-add">+ ${t('Add colour')}</button>
+        <button type="button" class="btn-plain" data-act="v-add">+ ${t('Add type')}</button>
         <template>${row()}</template>
       </fieldset>
       <fieldset class="box"><legend>${t('Photos')}</legend>
@@ -736,12 +747,14 @@ function openPartForm(formEl, p, done, onCancel) {
       ...(ptTouched ? { name_pt: namePt, notes_pt: notesPt, pt_manual: !!(namePt || notesPt) } : {}) };
     const rows = [...f.querySelectorAll('.vrow')].map((r) => ({ id: r.dataset.vid, used: r.dataset.used === '1',
       colour: r.querySelector('[name=v_colour]').value.trim(), sku: r.querySelector('[name=v_sku]').value.trim(),
-      qty: r.querySelector('[name=v_qty]')?.value, cost: r.querySelector('[name=v_cost]')?.value }));
+      qty: r.querySelector('[name=v_qty]')?.value, cost: toPence(r.querySelector('[name=v_cost]')?.value), sell: toPence(r.querySelector('[name=v_sell]')?.value) }));
+    if (rows.some((x) => x.cost === undefined)) return toast(t('Cost price looks wrong'));
+    if (rows.some((x) => x.sell === undefined)) return toast(t('Sell price looks wrong'));
     const btn = f.querySelector('[type=submit]');
     btn.disabled = true;
     try {
       if (isNew) {
-        const r = await api('parts', { method: 'POST', body: { ...body, variants: rows.map((x) => ({ colour: x.colour, sku: x.sku, opening_qty: x.qty })) } });
+        const r = await api('parts', { method: 'POST', body: { ...body, variants: rows.map((x) => ({ colour: x.colour, sku: x.sku, opening_qty: x.qty, cost_pence: x.cost, sell_pence: x.sell })) } });
         for (const file of pending) { try { await uploadPhoto(r.id, file); } catch (e) { toast(e.message); } }
         toast(t('Part saved'));
       } else {
@@ -750,14 +763,13 @@ function openPartForm(formEl, p, done, onCancel) {
         for (const x of rows) {
           if (x.id) {
             const old = vs.find((v) => v.id === x.id);
-            const c = x.used ? toPence(x.cost) : old.cost_pence;
-            if (c === undefined) throw new Error(t('Cost price looks wrong'));
+            const sell = x.used ? old.sell_pence ?? null : x.sell;
             const sku = x.sku || skuFor(body.part_no, x.colour, x.used);
-            if ((old.colour || '') !== x.colour || old.sku !== sku || old.cost_pence !== c) {
-              await api(`variants/${x.id}`, { method: 'PUT', body: { colour: x.colour, sku, cost_pence: c } });
+            if ((old.colour || '') !== x.colour || old.sku !== sku || (old.cost_pence ?? null) !== x.cost || (old.sell_pence ?? null) !== sell) {
+              await api(`variants/${x.id}`, { method: 'PUT', body: { colour: x.colour, sku, cost_pence: x.cost, sell_pence: sell } });
             }
           } else {
-            await api(`parts/${p.id}/variants`, { method: 'POST', body: { colour: x.colour, sku: x.sku } });
+            await api(`parts/${p.id}/variants`, { method: 'POST', body: { colour: x.colour, sku: x.sku, cost_pence: x.cost, sell_pence: x.sell } });
           }
         }
         toast(t('Saved'));
@@ -798,7 +810,7 @@ function parseCsv(textIn) {
 }
 const IMPORT_COLS = {
   part_no: ['id', 'part id', 'part no', 'part number', 'code'], name: ['name', 'part name', 'description'],
-  order_name: ['order name', 'factory name', 'supplier name'], colour: ['colour', 'color', 'cor'],
+  order_name: ['order name', 'factory name', 'supplier name'], colour: ['type', 'colour', 'color', 'size', 'tipo', 'cor'],
   qty: ['quantity', 'qty', 'stock', 'quantidade'], cost: ['cost', 'cost price', 'custo'], sell: ['sell', 'sell price', 'price', 'venda'], sku: ['sku'],
   notes: ['notes', 'note', 'notas', 'comments'],
   cur: ['currency', 'cur', 'moeda'], rate: ['rate', 'exchange rate', 'taxa'],
@@ -811,7 +823,7 @@ function categoryForId(no) {
 const hasRange = (c) => c && c.range_from !== null && c.range_from !== undefined;
 const inRange = (c, n) => hasRange(c) && Number(n) >= c.range_from && Number(n) <= c.range_to;
 const normName = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
-const IMPORT_HEAD = ['ID', 'Name', 'Colour', 'Quantity', 'Cost', 'Sell', 'Order name', 'SKU', 'Notes'];
+const IMPORT_HEAD = ['ID', 'Name', 'Type', 'Quantity', 'Cost', 'Sell', 'Order name', 'SKU', 'Notes'];
 // A heading row (e.g. "ELECTRICAL"): only a name, written in capitals
 const isHeading = (name, others) => /[A-Z]/.test(name) && name === name.toUpperCase() && others.every((x) => x === '');
 const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-/&])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
@@ -937,8 +949,8 @@ function buildImport(input, chosenId, overrides = {}) {
       }
       const colour = get(r, 'colour');
       if (g.rows.some((v) => v.colour.toLowerCase() === colour.toLowerCase())) return fail(t('listed twice{c}', { c: colour ? ' (' + colour + ')' : '' }));
-      if (g.rows.length && (!colour || !g.rows[0].colour)) return fail(t('same part on several rows, so each row needs a colour'));
-      g.rows.push({ colour, sku: get(r, 'sku'), opening_qty: qty, line, tab, si, raw: r });
+      if (g.rows.length && (!colour || !g.rows[0].colour)) return fail(t('same part on several rows, so each row needs a type'));
+      g.rows.push({ colour, sku: get(r, 'sku'), opening_qty: qty, cost_pence: cost, sell_pence: sell, line, tab, si, raw: r });
       g.lines.push(line);
     });
   });
@@ -978,8 +990,8 @@ function buildImport(input, chosenId, overrides = {}) {
     const hasColours = liveV.some((v) => v.colour);
     const newColours = g.rows.map((r) => r.colour).filter((c) => c && !liveV.some((v) => String(v.colour || '').toLowerCase() === c.toLowerCase()));
     let colourNote = null;
-    if (newColours.length && !hasColours) { colourNote = t('has no colours in the app yet, so new colours were not added. Edit the part to add them.'); newColours.length = 0; }
-    if (newColours.length) f.push({ key: 'colours', text: t('New colours: {c}', { c: newColours.join(', ') }) });
+    if (newColours.length && !hasColours) { colourNote = t('has no types in the app yet, so new types were not added. Edit the part to add them.'); newColours.length = 0; }
+    if (newColours.length) f.push({ key: 'colours', text: t('New types: {c}', { c: newColours.join(', ') }) });
     return { fields: f, newColours, colourNote };
   }
   // numbers inside a category's sub-categories are skipped, so new IDs stay in that category itself
@@ -1117,14 +1129,16 @@ function badDownload(res) {
 }
 const asPart = (g) => ({ part_no: g.part_no, name: g.name, order_name: g.order_name, notes: g.notes, category_id: g.category_id, cost_pence: g.cost_pence, sell_pence: g.sell_pence,
   ...(g.cost_cur ? { cost_cur: g.cost_cur, cost_orig: g.cost_orig, cost_rate: g.cost_rate } : {}),
-  variants: g.rows.map((v) => ({ colour: v.colour, sku: v.sku, opening_qty: v.opening_qty })) });
+  // a type row with a different price from the part's first row keeps its own price
+  variants: g.rows.map((v) => ({ colour: v.colour, sku: v.sku, opening_qty: v.opening_qty,
+    cost_pence: v.cost_pence !== null && v.cost_pence !== g.cost_pence ? v.cost_pence : null, sell_pence: v.sell_pence !== null && v.sell_pence !== g.sell_pence ? v.sell_pence : null })) });
 
 function importPanel(formEl, done) {
   formEl.innerHTML = `<div class="panel"><h2>📥 ${t('Import from Excel')}</h2>
     <ol class="note steps">
-      <li>${t('The column names: ID, Name, Quantity, Cost, Sell, Colour (Order name, SKU and Notes are optional; Currency $ or € and Rate too, for costs not in £). Title rows above them are fine.')}</li>
+      <li>${t('The column names: ID, Name, Quantity, Cost, Sell, Type (Order name, SKU and Notes are optional; Currency $ or € and Rate too, for costs not in £). Title rows above them are fine.')}</li>
       <li>${t('Costs in $ or €: tap the currency below, or type the sign in the cell (e.g. $12.50).')}</li>
-      <li>${t('A part with several colours: one row per colour, same ID (or same name if it has no ID yet).')}</li>
+      <li>${t('A part with several types (colours, sizes…): one row per type, same ID (or same name if it has no ID yet).')}</li>
       <li>${t('Whole workbook (best): each tab is a main category, matched by the tab name. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories. Google Sheets: File → Download → Microsoft Excel (.xlsx). Excel: just save it.')}</li>
       <li>${t('One tab only: save it as CSV (Excel: File → Save a copy → "CSV UTF-8". Google Sheets: File → Download → .csv) and choose its category below.')}</li>
       <li>${t('Choose the file. You get a check before anything is saved.')}</li>
@@ -1142,7 +1156,7 @@ function importPanel(formEl, done) {
   const fileIn = formEl.querySelector('input[type=file]');
   formEl.querySelector('[data-act=x]').onclick = () => { formEl.innerHTML = ''; };
   formEl.querySelector('[data-act=tpl]').onclick = () => fileDownload(XLSX.write([
-    { name: t('Example category'), rows: [[t('Example category') + ' – ' + t('parts list')], [], ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Colour', 'SKU'], ['ELECTRICAL']],
+    { name: t('Example category'), rows: [[t('Example category') + ' – ' + t('parts list')], [], ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Type', 'SKU'], ['ELECTRICAL']],
       kinds: ['title', '', 'head', 'section'], widths: EXPORT_WIDTHS, freezeRow: 3 }]), 'stock-import-template.xlsx');
   formEl.querySelector('[name=cat]').onchange = () => { fileIn.value = ''; out.innerHTML = ''; };
   bindImportCur(formEl, () => { fileIn.value = ''; out.innerHTML = ''; });
@@ -1174,7 +1188,7 @@ function importPanel(formEl, done) {
 }
 
 // Download the parts list in the same layout as the import sheet (title, totals, column names, CAPITALS heading per sub-category)
-const EXPORT_HEAD = ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Colour', 'SKU'];
+const EXPORT_HEAD = ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Type', 'SKU'];
 const EXPORT_WIDTHS = [9, 38, 10, 10, 10, 26, 34, 14, 18];
 function partsListSheet(main) {
   const num = (p) => (p === null || p === undefined ? '' : (p / 100).toFixed(2));
@@ -1247,7 +1261,7 @@ function importCheck(res, done, out) {
   function draw() {
     const { add, topUp, change } = plan();
     const sheetQty = res.updates.some((u) => units(u.g) > 0);
-    const colourText = (g) => g.rows.map((v) => `${v.colour || t('no colour')}: ${v.opening_qty}`).join(', ');
+    const colourText = (g) => g.rows.map((v) => `${v.colour || t('no type')}: ${v.opening_qty}`).join(', ');
     body.innerHTML = `
       ${res.newMains.length ? `<div class="info"><h3>📂 ${t('New main categories: one for each tab')}</h3>
         <p class="note">${t('These tabs have no main category with the same name. Change the name to put a tab into a main category you already have. A number range is optional.')}</p>
@@ -1290,7 +1304,7 @@ function importCheck(res, done, out) {
       ${res.bad.length ? `<div class="info bad-box"><h3>❌ ${t("Can't be guessed: these rows will be skipped")}</h3>
         <ul>${res.bad.slice(0, 60).map((b) => `<li>${esc(rowLbl(b.tab, b.line))}: ${esc(b.why)}</li>`).join('')}</ul>${res.bad.length > 60 ? `<p>${t('…and {n} more', { n: res.bad.length - 60 })}</p>` : ''}
         <p><button type="button" class="btn-plain" data-act="bad-csv">⬇ ${t('Download the skipped rows')}</button> <small class="note">${t('Fix them in Excel and import that file again.')}</small></p></div>` : ''}
-      ${add.length ? `<details><summary>${t('Show what will be added')}</summary><table class="vt"><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Category')}</th><th>${t('Colour')}</th><th class="num">${t('Qty')}</th></tr></thead>
+      ${add.length ? `<details><summary>${t('Show what will be added')}</summary><table class="vt"><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Category')}</th><th>${t('Type')}</th><th class="num">${t('Qty')}</th></tr></thead>
         <tbody>${add.slice(0, 300).map((g) => g.rows.map((v, i) => `<tr><td>${i ? '' : esc(g.part_no || t('new ID'))}</td><td>${i ? '' : esc(g.name)}</td><td>${i ? '' : esc(g.newSub ? `${catPath(g.newSub.parent_id)} › ${g.newSub.name} (${t('new')})` : catPath(g.category_id))}</td><td>${esc(v.colour || '–')}</td><td class="num">${v.opening_qty}</td></tr>`).join('')).join('')}</tbody></table></details>` : ''}
       <p class="note" data-prog></p>
       <div class="actions">${add.length || topUp.length || change.length || addQty ? `<button type="button" class="ybox small" data-act="go">${t('Proceed')}</button>` : ''}<button type="button" class="btn-plain" data-act="stop">${t('Stop')}</button></div>`;
@@ -1638,7 +1652,7 @@ function printOrder(o) {
     <style>body{font:14px/1.4 system-ui,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:6px;text-align:left}
     .n{text-align:right}h1{font-size:20px}</style></head><body>
     <h1>${ordNo(o.order_no)} · ${esc(niceDate(o.ordered_on))}</h1>${o.note ? `<p>${esc(o.note)}</p>` : ''}
-    <table><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Order name')}</th><th>${t('Colour')}</th><th>SKU</th><th class="n">${t('Ordered')}</th><th class="n">${t('Received')}</th><th>${t('Arrived')}</th></tr></thead>
+    <table><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Order name')}</th><th>${t('Type')}</th><th>SKU</th><th class="n">${t('Ordered')}</th><th class="n">${t('Received')}</th><th>${t('Arrived')}</th></tr></thead>
     <tbody>${o.lines.map((l) => `<tr><td>${esc(l.part_no)}</td><td>${esc(PN(l))}</td><td>${esc(l.order_name || '')}</td><td>${esc(versionName(l))}</td><td>${esc(l.sku)}</td>
       <td class="n">${l.qty}</td><td class="n">${l.received}</td><td style="width:80px"></td></tr>`).join('')}</tbody></table>
     <script>print()<\/script></body></html>`);
@@ -2186,7 +2200,7 @@ function printCountSheet(c, withExpected) {
     <style>body{font:13px/1.35 system-ui,sans-serif;margin:20px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #888;padding:5px 6px;text-align:left}
     .n{text-align:right}.box{width:90px}h1{font-size:18px;margin:0 0 4px}p{margin:0 0 10px}tr{page-break-inside:avoid}</style></head><body>
     <h1>${t('Count sheet')} ${countNo(c.count_no)}</h1><p>${esc(c.scope_text === 'Whole warehouse' ? t('Whole warehouse') : c.scope_text)} · ${esc(niceDateTime(c.started_at))}</p>
-    <table><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Colour')}</th><th>SKU</th>${withExpected ? `<th class="n">${t('Expected')}</th>` : ''}<th class="box">${t('Counted')}</th></tr></thead>
+    <table><thead><tr><th>${t('Part ID')}</th><th>${t('Name')}</th><th>${t('Type')}</th><th>SKU</th>${withExpected ? `<th class="n">${t('Expected')}</th>` : ''}<th class="box">${t('Counted')}</th></tr></thead>
     <tbody>${c.lines.map((l) => `<tr><td>${esc(l.part_no)}</td><td>${esc(PN(l))}</td><td>${esc(versionName(l))}</td><td>${esc(l.sku)}</td>${withExpected ? `<td class="n">${l.expected}</td>` : ''}<td></td></tr>`).join('')}</tbody></table>
     <script>print()<\/script></body></html>`);
   w.document.close();

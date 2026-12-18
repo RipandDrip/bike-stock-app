@@ -4,8 +4,8 @@
 const PT = {
   // menu and pages
   'Menu': 'Menu', 'Parts': 'Peças', 'Categories': 'Categorias', 'Settings': 'Configurações',
-  'Stock, colours & used': 'Estoque, cores e usadas', 'Bikes, groups & number ranges': 'Bikes, grupos e faixas de números',
-  'Shops, backups, history': 'Lojas, backups, histórico', 'Categories, shops, backups': 'Categorias, lojas, backups', 'Cost: the part\'s own cost price ({c}), as it was bought new.': 'Custo: o preço de custo da própria peça ({c}), pois foi comprada nova.', 'Cost prices in the sheet are in': 'Os preços de custo da planilha estão em', 'Sell prices are always £. $ and € costs are changed to £ with today\'s rate (or a Rate column), and the original price is kept on the part.': 'Preços de venda são sempre em £. Custos em $ e € são convertidos para £ com a cotação do dia (ou uma coluna Rate), e o preço original fica guardado na peça.', 'Costs in $ or €: tap the currency below, or type the sign in the cell (e.g. $12.50).': 'Custos em $ ou €: toque na moeda abaixo ou digite o símbolo na célula (ex.: $12.50).', 'Order number': 'Número de ordem', '1 = first inside its main category': '1 = primeira dentro da categoria principal', '1 = first main category': '1 = primeira categoria principal', 'All parts': 'Todas as peças', 'Low stock: {a} to order · {b} ordered': 'Estoque baixo: {a} para pedir · {b} pedidas', 'Turnover': 'Movimento', 'Orders in, stock out to the shops': 'Pedidos chegando, estoque saindo para as lojas',
+  'Stock, types & used': 'Estoque, tipos e usadas', 'Bikes, groups & number ranges': 'Bikes, grupos e faixas de números',
+  'Shops, backups, history': 'Lojas, backups, histórico', 'Categories, shops, backups': 'Categorias, lojas, backups', 'Cost £': 'Custo £', 'Sell £': 'Venda £', '= part': '= peça', 'Cost: the part\'s own cost price ({c}), as it was bought new.': 'Custo: o preço de custo da própria peça ({c}), pois foi comprada nova.', 'Cost prices in the sheet are in': 'Os preços de custo da planilha estão em', 'Sell prices are always £. $ and € costs are changed to £ with today\'s rate (or a Rate column), and the original price is kept on the part.': 'Preços de venda são sempre em £. Custos em $ e € são convertidos para £ com a cotação do dia (ou uma coluna Rate), e o preço original fica guardado na peça.', 'Costs in $ or €: tap the currency below, or type the sign in the cell (e.g. $12.50).': 'Custos em $ ou €: toque na moeda abaixo ou digite o símbolo na célula (ex.: $12.50).', 'Order number': 'Número de ordem', '1 = first inside its main category': '1 = primeira dentro da categoria principal', '1 = first main category': '1 = primeira categoria principal', 'All parts': 'Todas as peças', 'Low stock: {a} to order · {b} ordered': 'Estoque baixo: {a} para pedir · {b} pedidas', 'Turnover': 'Movimento', 'Orders in, stock out to the shops': 'Pedidos chegando, estoque saindo para as lojas',
   'Start fresh': 'Começar do zero', 'Erases every part, photo, stock movement, stock count, order, sent-to-shop record and shop request, so you can import your parts list again. Categories, logins, settings and the change log stay.': 'Apaga todas as peças, fotos, movimentos de estoque, contagens, pedidos, envios às lojas e solicitações das lojas, para você importar a lista de peças de novo. Categorias, logins, configurações e o histórico de alterações ficam.',
   'Download a backup first.': 'Baixe um backup antes.', 'This cannot be undone from the app.': 'Isso não pode ser desfeito pelo app.', 'Type DELETE to confirm': 'Digite DELETE para confirmar',
   'Erase parts and stock': 'Apagar peças e estoque', 'Done: {n} parts erased. Categories kept. You can now import your parts list (Parts › ⋯).': 'Pronto: {n} peças apagadas. Categorias mantidas. Agora você pode importar a lista de peças (Peças › ⋯).',
@@ -17,12 +17,12 @@ const PT = {
   'All': 'Todas', 'All in {x}': 'Tudo em {x}', 'New & used': 'Novas e usadas', 'New only': 'Só novas', 'Used only': 'Só usadas',
   'Archived': 'Arquivada', 'Below zero': 'Abaixo de zero', 'No parts match.': 'Nenhuma peça encontrada.',
   '{n} parts · {u} in stock · {v} at cost': '{n} peças · {u} em estoque · {v} a preço de custo',
-  'Used: {n}': 'Usadas: {n}', 'Stock: {n} new · {u} used': 'Estoque: {n} novas · {u} usadas', 'Stock: {n}': 'Estoque: {n}', '{n} colours': '{n} cores',
+  'Used: {n}': 'Usadas: {n}', 'Stock: {n} new · {u} used': 'Estoque: {n} novas · {u} usadas', 'Stock: {n}': 'Estoque: {n}', '{n} types': '{n} tipos',
 
   // part details
   'Part ID': 'ID da peça', 'Order name': 'Nome do pedido', "Order name (the factory's name)": 'Nome do pedido (nome usado pela fábrica)',
   'Category': 'Categoria', 'No category': 'Sem categoria', 'Cost price': 'Preço de custo', 'Sell price': 'Preço de venda', 'Notes': 'Observações',
-  'Version': 'Versão', 'Stock': 'Estoque', 'Cost': 'Custo', 'Sell': 'Venda', 'Colour': 'Cor', 'No colour': 'Sem cor', 'Used': 'Usada', 'SKU': 'SKU',
+  'Version': 'Versão', 'Stock': 'Estoque', 'Cost': 'Custo', 'Sell': 'Venda', 'No type': 'Sem tipo', 'Used': 'Usada', 'SKU': 'SKU',
   'Edit': 'Editar', 'Add used stock': 'Adicionar estoque usado', 'Add used': 'Adicionar usada', 'Adjust stock': 'Ajustar estoque', 'History': 'Histórico',
   'Restore': 'Restaurar', 'Restored': 'Restaurado',
 
@@ -55,11 +55,11 @@ const PT = {
 
   // part form
   'Choose…': 'Escolha…', 'Cost price (£)': 'Preço de custo (£)', 'Sell price (£)': 'Preço de venda (£)',
-  'Colours and SKUs': 'Cores e SKUs', 'Colour (blank = no colour)': 'Cor (vazio = sem cor)', 'Qty': 'Qtd', 'Starting quantity': 'Quantidade inicial',
-  'One line per colour, each with its own stock. No colours? Leave the colour blank. SKU fills in by itself if left empty.':
-    'Uma linha por cor, cada uma com seu próprio estoque. Sem cores? Deixe a cor vazia. O SKU é preenchido sozinho se ficar vazio.',
+  'Types and SKUs': 'Tipos e SKUs', 'Type (blank = no type)': 'Tipo (vazio = sem tipo)', 'Qty': 'Qtd', 'Starting quantity': 'Quantidade inicial',
+  'One line per type (colour, size…), each with its own stock and prices. Only one type? Leave it blank. SKU fills in by itself if left empty.':
+    'Uma linha por tipo (cor, tamanho…), cada uma com seu próprio estoque e preços. Só um tipo? Deixe vazio. O SKU é preenchido sozinho se ficar vazio.',
   'Each line is counted separately. Used versions are added with "Add used stock".': 'Cada linha é contada separadamente. Versões usadas são adicionadas com "Adicionar estoque usado".',
-  'Add colour': 'Adicionar cor', 'Photos': 'Fotos', 'Add photo': 'Adicionar foto', 'Photos upload when you press Save.': 'As fotos são enviadas quando você clicar em Salvar.',
+  'Add type': 'Adicionar tipo', 'Photos': 'Fotos', 'Add photo': 'Adicionar foto', 'Photos upload when you press Save.': 'As fotos são enviadas quando você clicar em Salvar.',
   'No photos yet.': 'Nenhuma foto ainda.', 'Remove photo': 'Remover foto', 'Archive': 'Arquivar',
   'This category has no number range.': 'Esta categoria não tem faixa de números.', 'Next free ID in {r}': 'Próximo ID livre em {r}',
   'No free IDs left in {r}': 'Não há IDs livres em {r}', "Outside this category's range ({r})": 'Fora da faixa desta categoria ({r})', 'Range {r}': 'Faixa {r}',
@@ -106,12 +106,12 @@ const PT = {
   'Current password is wrong': 'A senha atual está errada', 'Choose a category': 'Escolha uma categoria', 'Category not found': 'Categoria não encontrada',
   'Part ID must be a number (up to 6 digits)': 'O ID da peça deve ser um número (até 6 dígitos)', 'Name is required': 'O nome é obrigatório',
   'SKU is required': 'O SKU é obrigatório', 'SKU can only use letters, numbers and - . / _': 'O SKU só pode ter letras, números e - . / _',
-  'Each colour needs a name': 'Cada cor precisa de um nome', 'Enter the colour': 'Digite a cor', 'That version already exists': 'Essa versão já existe',
+  'Each type needs a name': 'Cada tipo precisa de um nome', 'Enter the type': 'Digite o tipo', 'That version already exists': 'Essa versão já existe',
   'That version exists but is archived. Restore it instead': 'Essa versão existe mas está arquivada. Restaure-a',
-  'This part has no colours yet. Edit its first version and give it a colour, then add more colours':
-    'Esta peça ainda não tem cores. Dê uma cor à primeira linha e depois adicione mais cores',
+  'This part has no types yet. Edit its first version and give it a type, then add more types':
+    'Esta peça ainda não tem tipos. Dê um tipo à primeira linha e depois adicione mais tipos',
   'A part needs at least one version. Archive the whole part instead': 'Uma peça precisa de pelo menos uma versão. Arquive a peça inteira',
-  'Choose one of the part\'s colours': 'Escolha uma das cores da peça', 'Choose a reason': 'Escolha um motivo', 'Write a note to say why': 'Escreva uma observação explicando o motivo',
+  'Choose one of the part\'s types': 'Escolha um dos tipos da peça', 'Choose a reason': 'Escolha um motivo', 'Write a note to say why': 'Escreva uma observação explicando o motivo',
   'Quantity must be a whole number': 'A quantidade deve ser um número inteiro', 'Starting quantity must be a whole number': 'A quantidade inicial deve ser um número inteiro',
   'This part is archived': 'Esta peça está arquivada', 'Part not found': 'Peça não encontrada', 'Not found': 'Não encontrado',
   'Fill in both ends of the number range, or neither': 'Preencha os dois lados da faixa, ou nenhum',
@@ -121,7 +121,7 @@ const PT = {
   'Sub-categories can only go inside a main category': 'Subcategorias só podem ficar dentro de uma categoria principal',
   'Photo is too large': 'A foto é grande demais', 'Photo must be JPEG, PNG or WebP': 'A foto deve ser JPEG, PNG ou WebP',
   'That Part ID or SKU is already used': 'Esse ID de peça ou SKU já está em uso', 'Enter both shop names': 'Digite os nomes das duas lojas',
-  'Too many colours': 'Cores demais', 'Request refused': 'Pedido recusado', 'Bad request': 'Pedido inválido',
+  'Too many types': 'Tipos demais', 'Request refused': 'Pedido recusado', 'Bad request': 'Pedido inválido',
   // import
   'Import from Excel': 'Importar do Excel', 'No "ID" column found': 'Coluna "ID" não encontrada', 'No "Name" column found': 'Coluna "Name" não encontrada',
   'Row {r}: missing ID': 'Linha {r}: falta o ID', 'Row {r}: ID "{x}" is not a number': 'Linha {r}: o ID "{x}" não é um número',
@@ -131,17 +131,17 @@ const PT = {
   'Row {r}: missing name': 'Linha {r}: falta o nome', 'Row {r}: no category has a range that includes ID {x}': 'Linha {r}: nenhuma categoria tem uma faixa que inclua o ID {x}',
   'Row {r}: ID {x} has a different name ("{n}"); keeping "{k}"': 'Linha {r}: o ID {x} tem outro nome ("{n}"); mantendo "{k}"',
   'Row {r}: ID {x} is listed twice{c}': 'Linha {r}: o ID {x} aparece duas vezes{c}',
-  'Row {r}: ID {x} has several rows, so each needs a colour': 'Linha {r}: o ID {x} tem várias linhas, então cada uma precisa de uma cor',
+  'Row {r}: ID {x} has several rows, so each needs a type': 'Linha {r}: o ID {x} tem várias linhas, então cada uma precisa de um tipo',
   'SKU {s} is used twice': 'O SKU {s} é usado duas vezes',
-  'In Excel, make sure row 1 has the column names: ID, Name, Quantity, Cost, Sell, Colour (Order name and SKU are optional).':
-    'No Excel, a linha 1 deve ter os nomes das colunas: ID, Name, Quantity, Cost, Sell, Colour (Order name e SKU são opcionais).',
-  'A part with several colours: one row per colour, same ID.': 'Peça com várias cores: uma linha por cor, com o mesmo ID.',
+  'In Excel, make sure row 1 has the column names: ID, Name, Quantity, Cost, Sell, Type (Order name and SKU are optional).':
+    'No Excel, a linha 1 deve ter os nomes das colunas: ID, Name, Quantity, Cost, Sell, Type (Order name e SKU são opcionais).',
+  'A part with several types: one row per type, same ID.': 'Peça com vários tipos (cores, tamanhos…): uma linha por tipo, com o mesmo ID.',
   'Click File → Save a copy (or Save As) → choose "CSV UTF-8 (Comma delimited) (*.csv)" → Save.': 'Clique em Arquivo → Salvar uma cópia (ou Salvar como) → escolha "CSV UTF-8 (separado por vírgulas) (*.csv)" → Salvar.',
   'Choose that .csv file below. Nothing is saved until you press Import.': 'Escolha esse arquivo .csv abaixo. Nada é salvo até você clicar em Importar.',
   "Each part gets its category from its ID and the categories' number ranges, so set those up first.": 'Cada peça recebe a categoria pelo ID e pelas faixas de números das categorias, então configure-as primeiro.',
   'Choose CSV file': 'Escolher arquivo CSV', 'That is an Excel file. Save it as CSV first (step 3).': 'Esse é um arquivo do Excel. Salve como CSV primeiro (passo 3).',
   'Fix these in Excel, save again and re-choose the file': 'Corrija isto no Excel, salve de novo e escolha o arquivo outra vez',
-  '…and {n} more': '…e mais {n}', 'Check': 'Confira', '{n} parts ({v} colour lines, {u} units) ready to import.': '{n} peças ({v} linhas de cor, {u} unidades) prontas para importar.',
+  '…and {n} more': '…e mais {n}', 'Check': 'Confira', '{n} parts ({v} type lines, {u} units) ready to import.': '{n} peças ({v} linhas de tipo, {u} unidades) prontas para importar.',
   'Import {n} parts': 'Importar {n} peças', 'Imported {n} of {m}…': 'Importadas {n} de {m}…', 'Done: {n} parts imported.': 'Pronto: {n} peças importadas.', 'Not imported:': 'Não importadas:',
   // orders and send to shop
   'Orders': 'Pedidos', 'Ordered → received': 'Pedido → recebido', 'Send to shop': 'Enviar para loja', 'Stock out to the shops': 'Saída de estoque para as lojas',
@@ -259,18 +259,18 @@ const PT = {
   'Save and continue': 'Salvar e continuar', 'Skip them, continue': 'Pular e continuar', 'Added {u} units across {n} parts': '{u} unidades adicionadas em {n} peça(s)', 'Nothing to add': 'Nada a adicionar',
   // import check
   'missing name and ID': 'sem nome e sem ID', 'ID "{x}" is not a number': 'o ID "{x}" não é um número', 'quantity "{x}" is not a whole number': 'a quantidade "{x}" não é um número inteiro',
-  'missing name': 'sem nome', 'listed twice{c}': 'aparece duas vezes{c}', 'same part on several rows, so each row needs a colour': 'a mesma peça em várias linhas, então cada linha precisa de uma cor',
+  'missing name': 'sem nome', 'listed twice{c}': 'aparece duas vezes{c}', 'same part on several rows, so each row needs a type': 'a mesma peça em várias linhas, então cada linha precisa de um tipo',
   'ID {x} is already used by "{n}"': 'o ID {x} já é usado por "{n}"', 'ID {x} is not in {c} ({r})': 'o ID {x} não está em {c} ({r})',
   'no category has a range that includes ID {x}': 'nenhuma categoria tem uma faixa que inclua o ID {x}',
   'no ID. Choose a category above and the app will give it one': 'sem ID. Escolha uma categoria acima e o app dá um ID',
   'no ID, and {c} has no number range to take one from': 'sem ID, e {c} não tem faixa de números para tirar um', 'no free ID left in {c} ({r})': 'não há ID livre em {c} ({r})',
   'Row {r} "{n}" has no ID: it gets {x}': 'Linha {r} "{n}" está sem ID: recebe {x}', 'SKU {s} is already used': 'o SKU {s} já é usado',
-  'A part with several colours: one row per colour, same ID (or same name if it has no ID yet).': 'Peça com várias cores: uma linha por cor, mesmo ID (ou mesmo nome se ainda não tiver ID).',
+  'A part with several types (colours, sizes…): one row per type, same ID (or same name if it has no ID yet).': 'Peça com vários tipos (cores, tamanhos…): uma linha por tipo, mesmo ID (ou mesmo nome se ainda não tiver ID).',
   'Choose the category (optional), then the .csv file. You get a check before anything is saved.': 'Escolha a categoria (opcional) e depois o arquivo .csv. Você confere tudo antes de salvar.',
   'Download a blank template': 'Baixar modelo em branco', 'Work it out from the IDs': 'Descobrir pelos IDs',
   'Pick a category to put the whole list there. Rows without an ID then get the next free IDs from its number range.': 'Escolha uma categoria para colocar a lista toda nela. Linhas sem ID recebem os próximos IDs livres da faixa dela.',
   'The file has no rows under the column names': 'O arquivo não tem linhas abaixo dos nomes das colunas', 'Check before importing': 'Conferir antes de importar',
-  'no colour': 'sem cor', '{n} new parts to add': '{n} peça(s) nova(s) a adicionar', '{n} existing parts get more stock': '{n} peça(s) existente(s) recebem mais estoque',
+  'no type': 'sem tipo', '{n} new parts to add': '{n} peça(s) nova(s) a adicionar', '{n} existing parts get more stock': '{n} peça(s) existente(s) recebem mais estoque',
   '{n} rows skipped': '{n} linha(s) puladas', 'Fixed for you': 'Corrigido para você', 'Your choice: names already used': 'Sua escolha: nomes já usados', 'Row {r}': 'Linha {r}',
   'Already in the app as {x}': 'Já está no app como {x}', 'archived': 'arquivada', 'Same name as row {r} in this file': 'Mesmo nome da linha {r} deste arquivo',
   'Skip': 'Pular', 'Add as a new part anyway': 'Adicionar como peça nova mesmo assim', 'Add the quantity to {x}': 'Somar a quantidade à {x}',
@@ -299,7 +299,7 @@ const PT = {
   'Tab "{x}" goes into the main category {c}': 'A aba "{x}" vai para a categoria principal {c}',
   'ID {x} is in the range of {c}, not in a new main category': 'O ID {x} está na faixa de {c}, não numa nova categoria principal',
   'That number range overlaps another new category': 'Essa faixa de números se sobrepõe a outra categoria nova',
-  'The column names: ID, Name, Quantity, Cost, Sell, Colour (Order name, SKU and Notes are optional; Currency $ or € and Rate too, for costs not in £). Title rows above them are fine.': 'Os nomes das colunas: ID, Name, Quantity, Cost, Sell, Colour (Order name, SKU e Notes são opcionais; Currency $ ou € e Rate também, para custos fora de £). Linhas de título acima delas não têm problema.',
+  'The column names: ID, Name, Quantity, Cost, Sell, Type (Order name, SKU and Notes are optional; Currency $ or € and Rate too, for costs not in £). Title rows above them are fine.': 'Os nomes das colunas: ID, Name, Quantity, Cost, Sell, Type (Order name, SKU e Notes são opcionais; Currency $ ou € e Rate também, para custos fora de £). Linhas de título acima delas não têm problema.',
   'Whole workbook (best): each tab is a main category, matched by the tab name. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories. Google Sheets: File → Download → Microsoft Excel (.xlsx). Excel: just save it.': 'Planilha inteira (melhor): cada aba é uma categoria principal, pelo nome da aba. Linhas de título em MAIÚSCULAS (ex.: ELECTRICAL) viram subcategorias. Google Sheets: Arquivo → Fazer download → Microsoft Excel (.xlsx). Excel: é só salvar.',
   'One tab only: save it as CSV (Excel: File → Save a copy → "CSV UTF-8". Google Sheets: File → Download → .csv) and choose its category below.': 'Só uma aba: salve como CSV (Excel: Arquivo → Salvar uma cópia → "CSV UTF-8". Google Sheets: Arquivo → Fazer download → .csv) e escolha a categoria abaixo.',
   'Choose the file. You get a check before anything is saved.': 'Escolha o arquivo. Você confere tudo antes de qualquer coisa ser salva.',
@@ -367,8 +367,8 @@ const PT = {
   'new': 'nova', 'its sub-category could not be made': 'não deu para criar a subcategoria',
   // re-upload and export
   'Download my parts list': 'Baixar minha lista de peças',
-  'has no colours in the app yet, so new colours were not added. Edit the part to add them.': 'ainda não tem cores no app, então as cores novas não foram adicionadas. Edite a peça para adicioná-las.',
-  'New colours: {c}': 'Cores novas: {c}', 'ID {x} is an archived part. Restore it first.': 'O ID {x} é uma peça arquivada. Restaure-a primeiro.',
+  'has no types in the app yet, so new types were not added. Edit the part to add them.': 'ainda não tem tipos no app, então os tipos novos não foram adicionados. Edite a peça para adicioná-las.',
+  'New types: {c}': 'Tipos novos: {c}', 'ID {x} is an archived part. Restore it first.': 'O ID {x} é uma peça arquivada. Restaure-a primeiro.',
   "Same layout as your sheet, with the app's IDs, so you can edit it and import it again. One file per main category (one tab each). Quantity is the stock now (new only; used stock is not included).": 'Mesmo formato da sua planilha, com os IDs do app, para você editar e importar de novo. Um arquivo por categoria principal (uma aba cada). Quantidade é o estoque atual (só novas; usadas não entram).',
   'Download': 'Baixar',
   'Google Sheets: File → Import → Upload, then "Insert new sheet(s)". The colours and bold text of your own sheet are not in the file, only the data.': 'Planilhas Google: Arquivo → Importar → Fazer upload e depois "Inserir nova(s) página(s)". As cores e o negrito da sua planilha não vêm no arquivo, só os dados.',
@@ -395,7 +395,7 @@ const PT = {
 
   // low stock
   'Low stock': 'Estoque baixo', '{a} to order · {b} ordered': '{a} para pedir · {b} pedidas', 'Nothing low': 'Nada em falta',
-  'Parts with Track on, where a colour is at or below its "Low at" number. Turn Track on or off in the part\'s card. A part stays here, tagged Ordered, until the order arrives.': 'Peças com Acompanhar ligado, em que uma cor está no número "Baixo em" ou abaixo. Ligue ou desligue Acompanhar no cartão da peça. A peça fica aqui, marcada Pedida, até o pedido chegar.',
+  'Parts with Track on, where a type is at or below its "Low at" number. Turn Track on or off in the part\'s card. A part stays here, tagged Ordered, until the order arrives.': 'Peças com Acompanhar ligado, em que um tipo está no número "Baixo em" ou abaixo. Ligue ou desligue Acompanhar no cartão da peça. A peça fica aqui, marcada Pedida, até o pedido chegar.',
   'low at {n}': 'baixo em {n}', 'Ordered: {n}': 'Pedidas: {n}', 'To order': 'Para pedir', 'Ordered, waiting': 'Pedidas, aguardando',
   'Nothing to order.': 'Nada para pedir.', 'Nothing on order.': 'Nada pedido.', 'Nothing is low. Only parts with Track on are watched.': 'Nada está baixo. Só peças com Acompanhar ligado são observadas.',
   'Low': 'Baixo', 'Track': 'Acompanhar', 'On': 'Ligado', 'Off': 'Desligado', 'Low at': 'Baixo em',
@@ -407,7 +407,7 @@ const PT_PATTERNS = [
   [/^Part ID (\d+) is already used by "(.*)"( \(archived\))?$/, (n, x, a) => `O ID ${n} já é usado por "${x}"${a ? ' (arquivada)' : ''}`],
   [/^SKU (\S+) is already used by (.*)$/, (s, x) => `O SKU ${s} já é usado por ${x}`],
   [/^SKU (\S+) is listed twice$/, (s) => `O SKU ${s} aparece duas vezes`],
-  [/^Colour "(.*)" is listed twice$/, (c) => `A cor "${c}" aparece duas vezes`],
+  [/^Type "(.*)" is listed twice$/, (c) => `O tipo "${c}" aparece duas vezes`],
   [/^That number range overlaps with "(.*)"$/, (x) => `Essa faixa de números se sobrepõe a "${x}"`],
   [/^Move or archive its (\d+) part\(s\) first$/, (n) => `Mova ou arquive as ${n} peça(s) primeiro`],
   [/^It still has (-?\d+) in stock\. Adjust stock to 0 first$/, (n) => `Ainda tem ${n} em estoque. Ajuste o estoque para 0 primeiro`],

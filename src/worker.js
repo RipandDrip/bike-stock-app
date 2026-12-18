@@ -33,7 +33,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '9';
+const SCHEMA_VERSION = '10';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -93,6 +93,8 @@ async function ensureSchema(db) {
   ]);
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
+  // Version 10: colours became "types" (colour, size…); each type can have its own sell price (NULL = the part's)
+  try { await db.prepare('ALTER TABLE variants ADD COLUMN sell_pence INTEGER').run(); } catch (e) { /* already there */ }
   // Version 9: low stock alerts. track = 1: watch this part; low_at: a colour (new stock) is low when its stock is at or below this
   for (const c of ['track INTEGER NOT NULL DEFAULT 0', 'low_at INTEGER']) {
     try { await db.prepare(`ALTER TABLE parts ADD COLUMN ${c}`).run(); } catch (e) { /* already there */ }
@@ -823,28 +825,30 @@ async function handleParts(request, db, parts, who, url, env, ctx) {
     await categoryCheck(db, p.category_id);
     await partNoFree(db, p.part_no);
     const list = Array.isArray(body.variants) && body.variants.length ? body.variants : [{ colour: null }];
-    if (list.length > 50) throw new HttpError(400, 'Too many colours');
+    if (list.length > 50) throw new HttpError(400, 'Too many types');
     const id = body.id && UUID_RE.test(body.id) ? body.id : crypto.randomUUID();
     const stmts = [db.prepare(`INSERT INTO parts (id, part_no, name, order_name, category_id, cost_pence, sell_pence, notes, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, p.part_no, p.name, p.order_name, p.category_id, p.cost_pence, p.sell_pence, p.notes, now, now)];
     const seen = new Set(), colours = new Set();
     const made = [];
     for (const raw of list) {
-      const colour = text(raw.colour, 'Colour', 60);
-      if (list.length > 1 && !colour) throw new HttpError(400, 'Each colour needs a name');
+      const colour = text(raw.colour, 'Type', 60);
+      if (list.length > 1 && !colour) throw new HttpError(400, 'Each type needs a name');
       const key = (colour || '').toLowerCase();
-      if (colours.has(key)) throw new HttpError(400, `Colour "${colour}" is listed twice`);
+      if (colours.has(key)) throw new HttpError(400, `Type "${colour}" is listed twice`);
       colours.add(key);
       const sku = cleanSku(raw.sku || skuFor(p.part_no, colour, false));
       if (seen.has(sku)) throw new HttpError(400, `SKU ${sku} is listed twice`);
       seen.add(sku);
       await skuFree(db, sku);
       const vid = crypto.randomUUID();
-      stmts.push(db.prepare('INSERT INTO variants (id, part_id, colour, used, sku, cost_pence, created_at, updated_at) VALUES (?, ?, ?, 0, ?, NULL, ?, ?)')
-        .bind(vid, id, colour, sku, now, now));
+      // a type's own cost / sell price; blank = the part's
+      const vcost = pence(raw.cost_pence, 'Cost price'), vsell = pence(raw.sell_pence, 'Sell price');
+      stmts.push(db.prepare('INSERT INTO variants (id, part_id, colour, used, sku, cost_pence, sell_pence, created_at, updated_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)')
+        .bind(vid, id, colour, sku, vcost, vsell, now, now));
       const qty = raw.opening_qty === undefined || raw.opening_qty === null || raw.opening_qty === '' ? 0
         : wholeNumber(raw.opening_qty, 'Starting quantity', { min: 0, zero: true });
-      if (qty) stmts.push(moveStmt(db, { variant_id: vid, type: 'opening', qty, cost_pence: p.cost_pence }, who, now));
+      if (qty) stmts.push(moveStmt(db, { variant_id: vid, type: 'opening', qty, cost_pence: vcost ?? p.cost_pence }, who, now));
       made.push({ colour, sku, opening_qty: qty });
     }
     const ex = partExtras(body, null, p);
@@ -927,23 +931,23 @@ async function handleParts(request, db, parts, who, url, env, ctx) {
   if (parts.length === 3 && parts[2] === 'variants' && request.method === 'POST') {
     if (before.deleted) throw new HttpError(400, 'This part is archived');
     const body = await request.json();
-    const colour = text(body.colour, 'Colour', 60);
+    const colour = text(body.colour, 'Type', 60);
     const used = body.used ? 1 : 0;
     const { results: existing } = await db.prepare('SELECT * FROM variants WHERE part_id = ?').bind(id).all();
     const clash = existing.find((v) => (v.colour || '').toLowerCase() === (colour || '').toLowerCase() && v.used === used);
     if (clash) throw new HttpError(400, clash.deleted ? 'That version exists but is archived. Restore it instead' : 'That version already exists');
-    if (!used && !colour) throw new HttpError(400, 'Enter the colour');
+    if (!used && !colour) throw new HttpError(400, 'Enter the type');
     if (!used && existing.some((v) => !v.colour && !v.used && !v.deleted)) {
-      throw new HttpError(400, 'This part has no colours yet. Edit its first version and give it a colour, then add more colours');
+      throw new HttpError(400, 'This part has no types yet. Edit its first version and give it a type, then add more types');
     }
     const sku = cleanSku(body.sku || skuFor(before.part_no, colour, used));
     await skuFree(db, sku);
-    const cost = used ? pence(body.cost_pence, 'Cost price') : null;
+    const cost = pence(body.cost_pence, 'Cost price'), sell = pence(body.sell_pence, 'Sell price');
     const vid = crypto.randomUUID();
     await db.batch([
-      db.prepare('INSERT INTO variants (id, part_id, colour, used, sku, cost_pence, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(vid, id, colour, used, sku, cost, now, now),
-      logStmt(db, who, 'variants', vid, 'add', { part_id: id, part_no: before.part_no, colour, used, sku, cost_pence: cost }),
+      db.prepare('INSERT INTO variants (id, part_id, colour, used, sku, cost_pence, sell_pence, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(vid, id, colour, used, sku, cost, sell, now, now),
+      logStmt(db, who, 'variants', vid, 'add', { part_id: id, part_no: before.part_no, colour, used, sku, cost_pence: cost, sell_pence: sell }),
     ]);
     return json({ ok: true, id: vid, sku }, 201);
   }
@@ -979,16 +983,18 @@ async function handleVariants(request, db, parts, who) {
   if (!before) throw new HttpError(404, 'Not found');
   if (parts.length === 2 && request.method === 'PUT') {
     const body = await request.json();
-    const colour = text(body.colour, 'Colour', 60);
+    const colour = text(body.colour, 'Type', 60);
     const sku = cleanSku(body.sku);
     await skuFree(db, sku, id);
     const others = (await db.prepare('SELECT * FROM variants WHERE part_id = ? AND id != ? AND deleted = 0').bind(before.part_id, id).all()).results;
     if (others.some((v) => (v.colour || '').toLowerCase() === (colour || '').toLowerCase() && v.used === before.used)) throw new HttpError(400, 'That version already exists');
-    if (!colour && others.some((v) => v.used === before.used && v.colour)) throw new HttpError(400, 'Enter the colour');
-    const cost = before.used ? pence(body.cost_pence, 'Cost price') : before.cost_pence;
-    const after = { colour, sku, cost_pence: cost };
+    if (!colour && others.some((v) => v.used === before.used && v.colour)) throw new HttpError(400, 'Enter the type');
+    // a type's own cost / sell price (blank = the part's). Left out of the request = unchanged.
+    const cost = body.cost_pence === undefined ? before.cost_pence : pence(body.cost_pence, 'Cost price');
+    const sell = body.sell_pence === undefined ? before.sell_pence : pence(body.sell_pence, 'Sell price');
+    const after = { colour, sku, cost_pence: cost, sell_pence: sell };
     await db.batch([
-      db.prepare('UPDATE variants SET colour = ?, sku = ?, cost_pence = ?, updated_at = ? WHERE id = ?').bind(colour, sku, cost, now, id),
+      db.prepare('UPDATE variants SET colour = ?, sku = ?, cost_pence = ?, sell_pence = ?, updated_at = ? WHERE id = ?').bind(colour, sku, cost, sell, now, id),
       logStmt(db, who, 'variants', id, 'edit', { part_id: before.part_id, ...changes(before, after) }),
     ]);
     return json({ ok: true });
@@ -1083,7 +1089,7 @@ async function handleMoves(request, db, parts, who) {
     const qty = wholeNumber(body.qty, 'Quantity', { min: 1 });
     const part = await db.prepare('SELECT * FROM parts WHERE id = ? AND deleted = 0').bind(uuid(body.part_id, 'Part')).first();
     if (!part) throw new HttpError(404, 'Part not found');
-    const colour = text(body.colour, 'Colour', 60);
+    const colour = text(body.colour, 'Type', 60);
     const cost = pence(body.cost_pence, 'Cost price');
     variant = await db.prepare(`SELECT * FROM variants WHERE part_id = ? AND used = 1 AND deleted = 0 AND LOWER(COALESCE(colour, '')) = ?`)
       .bind(part.id, (colour || '').toLowerCase()).first();
@@ -1091,7 +1097,7 @@ async function handleMoves(request, db, parts, who) {
       // First time: make the Used version (same Part ID, own SKU ending -U, own stock and cost)
       const newOk = await db.prepare(`SELECT id FROM variants WHERE part_id = ? AND used = 0 AND deleted = 0 AND LOWER(COALESCE(colour, '')) = ?`)
         .bind(part.id, (colour || '').toLowerCase()).first();
-      if (!newOk) throw new HttpError(400, 'Choose one of the part\'s colours');
+      if (!newOk) throw new HttpError(400, 'Choose one of the part\'s types');
       const sku = cleanSku(body.sku || skuFor(part.part_no, colour, true));
       await skuFree(db, sku);
       variant = { id: crypto.randomUUID(), part_id: part.id, colour, used: 1, sku, cost_pence: cost };
