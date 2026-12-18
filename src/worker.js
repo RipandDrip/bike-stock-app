@@ -1673,17 +1673,21 @@ async function currentShop(db, request) {
   return row;
 }
 async function shopParts(db) {
-  const [c, p, v, s, ph] = await db.batch([
+  // Shops see: names, IDs, categories, stock, sell prices, notes, low / on-order state. Never costs, order names or history.
+  const [c, p, v, s, ph, oo] = await db.batch([
     db.prepare('SELECT id, parent_id, name, name_pt, range_from, sort FROM categories WHERE deleted = 0 ORDER BY sort, range_from, name COLLATE NOCASE'),
-    db.prepare('SELECT id, part_no, name, name_pt, category_id FROM parts WHERE deleted = 0 ORDER BY CAST(part_no AS INTEGER)'),
-    db.prepare('SELECT id, part_id, colour, used, sku FROM variants WHERE deleted = 0 ORDER BY used, colour COLLATE NOCASE'),
+    db.prepare('SELECT id, part_no, name, name_pt, category_id, sell_pence, notes, notes_pt, track, low_at FROM parts WHERE deleted = 0 ORDER BY CAST(part_no AS INTEGER)'),
+    db.prepare('SELECT id, part_id, colour, used, sku, sell_pence FROM variants WHERE deleted = 0 ORDER BY used, colour COLLATE NOCASE'),
     db.prepare('SELECT variant_id, SUM(qty) AS stock FROM moves GROUP BY variant_id'),
     db.prepare('SELECT part_id, MIN(id) AS photo_id FROM photos WHERE deleted = 0 GROUP BY part_id'),
+    db.prepare(`SELECT ol.variant_id, SUM(MAX(0, ol.qty - COALESCE((SELECT SUM(m.qty) FROM moves m WHERE m.type = 'received' AND m.ref_id = ol.id), 0))) AS due
+      FROM order_lines ol JOIN orders o ON o.id = ol.order_id WHERE ol.deleted = 0 AND o.deleted = 0 AND o.closed = 0 GROUP BY ol.variant_id`),
   ]);
   const stock = Object.fromEntries(s.results.map((r) => [r.variant_id, r.stock]));
   const photo = Object.fromEntries(ph.results.map((r) => [r.part_id, r.photo_id]));
+  const due = Object.fromEntries(oo.results.map((r) => [r.variant_id, r.due]));
   const byPart = {};
-  for (const x of v.results) (byPart[x.part_id] ||= []).push({ id: x.id, colour: x.colour, used: x.used, sku: x.sku, stock: stock[x.id] || 0 });
+  for (const x of v.results) (byPart[x.part_id] ||= []).push({ id: x.id, colour: x.colour, used: x.used, sku: x.sku, sell_pence: x.sell_pence, stock: stock[x.id] || 0, on_order: due[x.id] || 0 });
   return {
     categories: c.results,
     parts: p.results.filter((r) => byPart[r.id]).map((r) => ({ ...r, photo_id: photo[r.id] || null, variants: byPart[r.id] })),
