@@ -435,10 +435,8 @@ function usedForm(el, p, done) {
     <h2>${t('Add used stock')}</h2>
     ${news.length > 1 || news[0]?.colour ? `<label>${t('Colour')}<select name="colour">${news.map((v) => `<option value="${esc(v.colour || '')}">${esc(v.colour || t('No colour'))}</option>`).join('')}</select></label>` : ''}
     <p class="note" data-info></p>
-    <div class="row2">
-      <label>${t('How many')}<input name="qty" type="number" inputmode="numeric" min="1" step="1"></label>
-      <label>${t('Cost per unit (£)')}<input name="cost" type="text" inputmode="decimal" placeholder="0.00"></label>
-    </div>
+    <label>${t('How many')}<input name="qty" type="number" inputmode="numeric" min="1" step="1" style="max-width:160px"></label>
+    <p class="note">${t('Cost: the part\'s own cost price ({c}), as it was bought new.', { c: money(p.cost_pence) })}</p>
     <label>${t('Note (optional)')}<input name="note" type="text" maxlength="500" placeholder="${esc(t('e.g. from a stripped bike'))}"></label>
     <div class="actions"><button type="submit" class="ybox small">${t('Add')}</button><button type="button" class="btn-plain" data-act="x">${t('Cancel')}</button></div>
   </form>`;
@@ -449,7 +447,6 @@ function usedForm(el, p, done) {
     f.querySelector('[data-info]').textContent = u
       ? t('Used version {s}: {n} in stock now.', { s: u.sku, n: u.stock })
       : t('First used stock for this one: a Used version with SKU {s} will be made.', { s: skuFor(p.part_no, colour, true) });
-    f.elements.cost.value = penceIn(u ? costOf(p, u) : null);
   };
   info();
   f.elements.colour?.addEventListener('change', info);
@@ -457,11 +454,9 @@ function usedForm(el, p, done) {
   f.querySelector('[data-act=x]').onclick = (ev) => { ev.stopPropagation(); el.innerHTML = ''; };
   f.onsubmit = async (ev) => {
     ev.preventDefault();
-    const cost = toPence(f.elements.cost.value);
-    if (cost === undefined) return toast(t('Cost price looks wrong'));
     try {
       const r = await api('moves', { method: 'POST', body: { type: 'used_in', part_id: p.id, colour: f.elements.colour ? f.elements.colour.value : (news[0]?.colour || null),
-        qty: Number(f.elements.qty.value), cost_pence: cost, note: f.elements.note.value } });
+        qty: Number(f.elements.qty.value), note: f.elements.note.value } });
       toast(t('Added. {s} now has {n}', { s: r.sku, n: r.stock }));
       await done();
     } catch (e) { toast(e.message); }
