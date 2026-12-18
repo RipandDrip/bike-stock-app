@@ -30,6 +30,32 @@ function toPence(v) {
   return Math.round(parseFloat(v) * 100);
 }
 const CUR_SIGN = { GBP: '£', USD: '$', EUR: '€' };
+// Cost cell in an imported sheet: "$12.50", "US$12.50", "12.50 €", "£4" … → { txt: '12.50', cur: 'USD' | 'EUR' | 'GBP' | '' }
+function costCell(v) {
+  let txt = String(v ?? '').trim(), cur = '';
+  const m = txt.match(/^(US\$|\$|€|£)\s*(.*)$/i) || txt.match(/^(.*?)\s*(\$|€|£|USD|EUR|GBP)$/i);
+  if (m) {
+    const sign = (/^(US\$|\$|€|£)/i.test(m[1]) ? m[1] : m[2]).toUpperCase();
+    txt = /^(US\$|\$|€|£)/i.test(m[1]) ? m[2] : m[1];
+    cur = sign.includes('$') || sign === 'USD' ? 'USD' : sign === '€' || sign === 'EUR' ? 'EUR' : 'GBP';
+  }
+  return { txt: txt.trim(), cur };
+}
+// Currency of the cost prices in a sheet being imported (remembered on this device). A Currency column or a $ / € sign in a cell wins.
+let IMPORT_CUR = (() => { try { return localStorage.getItem('stock-import-cur') || 'GBP'; } catch (e) { return 'GBP'; } })();
+function importCurHtml() {
+  return `<div class="imp-cur"><b>${t('Cost prices in the sheet are in')}</b>
+    <div class="toggles" data-impcur>${Object.entries(CUR_SIGN).map(([k, v]) => `<button type="button" class="tgl" data-cur="${k}" aria-pressed="${IMPORT_CUR === k}">${v} ${k}</button>`).join('')}</div>
+    <p class="note">${t('Sell prices are always £. $ and € costs are changed to £ with today\'s rate (or a Rate column), and the original price is kept on the part.')}</p></div>`;
+}
+function bindImportCur(root, onChange) {
+  root.querySelector('[data-impcur]').onclick = (ev) => {
+    const b = ev.target.closest('[data-cur]'); if (!b || b.dataset.cur === IMPORT_CUR) return;
+    IMPORT_CUR = b.dataset.cur; saveSetting('stock-import-cur', IMPORT_CUR === 'GBP' ? '' : IMPORT_CUR);
+    root.querySelectorAll('[data-impcur] [data-cur]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.cur === IMPORT_CUR));
+    onChange();
+  };
+}
 const curMoney = (c, cur) => (c === null || c === undefined ? '' : (CUR_SIGN[cur] || '') + (c / 100).toFixed(2));
 // today's rates (£ for $1 / €1), fetched once per page load
 let RATES = null;
@@ -888,11 +914,13 @@ function buildImport(input, chosenId, overrides = {}) {
       const qtyTxt = get(r, 'qty');
       const qty = qtyTxt === '' ? 0 : Number(qtyTxt);
       if (!Number.isInteger(qty) || qty < 0) return fail(t('quantity "{x}" is not a whole number', { x: qtyTxt }));
-      let cost = toPence(get(r, 'cost'));
+      const cc = costCell(get(r, 'cost'));
+      let cost = toPence(cc.txt);
       const sell = toPence(get(r, 'sell'));
       if (cost === undefined) return fail(t('cost "{x}" looks wrong', { x: get(r, 'cost') }));
-      // Currency column ($ / USD / € / EUR): the cost is converted to £ with the Rate column, or today's rate
-      const curTxt = get(r, 'cur').toUpperCase().replace('$', 'USD').replace('€', 'EUR').replace('£', 'GBP').replace(/^US.*/, 'USD');
+      // Currency: a Currency column ($ / USD / € / EUR) wins, then a $ / € sign in the cell, then the choice on the import screen.
+      // $ and € costs are converted to £ with the Rate column, or today's rate.
+      const curTxt = (get(r, 'cur').toUpperCase().replace('$', 'USD').replace('€', 'EUR').replace('£', 'GBP').replace(/^US.*/, 'USD')) || cc.cur || IMPORT_CUR;
       let fx = null;
       if (curTxt && curTxt !== 'GBP' && cost !== null) {
         if (!['USD', 'EUR'].includes(curTxt)) return fail(t('currency "{x}" is not £, $ or €', { x: get(r, 'cur') }));
@@ -1100,12 +1128,14 @@ function importPanel(formEl, done) {
   formEl.innerHTML = `<div class="panel"><h2>📥 ${t('Import from Excel')}</h2>
     <ol class="note steps">
       <li>${t('The column names: ID, Name, Quantity, Cost, Sell, Colour (Order name, SKU and Notes are optional; Currency $ or € and Rate too, for costs not in £). Title rows above them are fine.')}</li>
+      <li>${t('Costs in $ or €: tap the currency below, or type the sign in the cell (e.g. $12.50).')}</li>
       <li>${t('A part with several colours: one row per colour, same ID (or same name if it has no ID yet).')}</li>
       <li>${t('Whole workbook (best): each tab is a main category, matched by the tab name. Heading rows in CAPITALS (e.g. ELECTRICAL) become sub-categories. Google Sheets: File → Download → Microsoft Excel (.xlsx). Excel: just save it.')}</li>
       <li>${t('One tab only: save it as CSV (Excel: File → Save a copy → "CSV UTF-8". Google Sheets: File → Download → .csv) and choose its category below.')}</li>
       <li>${t('Choose the file. You get a check before anything is saved.')}</li>
     </ol>
     <p><button type="button" class="btn-plain" data-act="tpl">⬇ ${t('Download a blank template')}</button></p>
+    ${importCurHtml()}
     <label class="ybox small file-btn">${t('Choose Excel or CSV file')}<input type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden></label>
     <details><summary>${t('For a CSV file: category (optional)')}</summary>
     <label>${t('Category')}<select name="cat"><option value="">${t('Work it out from the IDs')}</option>${catOptions('')}</select></label>
@@ -1120,6 +1150,7 @@ function importPanel(formEl, done) {
     { name: t('Example category'), rows: [[t('Example category') + ' – ' + t('parts list')], [], ['ID', 'Name', 'Quantity', 'Cost', 'Sell', 'Order Name', 'Notes', 'Colour', 'SKU'], ['ELECTRICAL']],
       kinds: ['title', '', 'head', 'section'], widths: EXPORT_WIDTHS, freezeRow: 3 }]), 'stock-import-template.xlsx');
   formEl.querySelector('[name=cat]').onchange = () => { fileIn.value = ''; out.innerHTML = ''; };
+  bindImportCur(formEl, () => { fileIn.value = ''; out.innerHTML = ''; });
   fileIn.onchange = async () => {
     const file = fileIn.files[0];
     if (!file) return;
@@ -2571,11 +2602,12 @@ async function gsheetSettings(el) {
 }
 // Parts › ⋯ › Check my Google Sheet: reads the linked sheet and runs the same check as importing the downloaded .xlsx
 async function gsheetCheck(formEl, done) {
-  formEl.innerHTML = `<div class="panel"><h2>🔄 ${t('Check my Google Sheet')}</h2><div data-out><p class="note">${t('Reading the sheet…')}</p></div>
+  formEl.innerHTML = `<div class="panel"><h2>🔄 ${t('Check my Google Sheet')}</h2>${importCurHtml()}<div data-out><p class="note">${t('Reading the sheet…')}</p></div>
     <div class="actions"><button type="button" class="btn-plain" data-act="x">${t('Close')}</button></div></div>`;
   formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   formEl.querySelector('[data-act=x]').onclick = () => { formEl.innerHTML = ''; };
   const out = formEl.querySelector('[data-out]');
+  bindImportCur(formEl, () => gsheetCheck(formEl, done));
   try {
     const r = await api('gsheet/read', { method: 'POST', body: {} });
     if (!r.sheets.some((x) => x.rows.length)) throw new Error(t('The file has no rows under the column names'));

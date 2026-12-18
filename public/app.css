@@ -1069,3 +1069,5 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .list .grp-h { list-style: none; font-weight: 800; font-size: .95rem; text-transform: uppercase; letter-spacing: .04em; opacity: .8; margin: 18px 2px 6px; }
 .list .grp-h:first-child { margin-top: 4px; }
 .cat-pos { opacity: .7; }
+.imp-cur { margin: 10px 0 14px; }
+.imp-cur .toggles { margin: 6px 0 4px; }
