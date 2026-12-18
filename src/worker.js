@@ -33,7 +33,7 @@ function json(data, status = 200, headers = {}) {
 // ---------------------------------------------------------------------
 // Database tables (created automatically on first use)
 // ---------------------------------------------------------------------
-const SCHEMA_VERSION = '10';
+const SCHEMA_VERSION = '11';
 async function ensureSchema(db) {
   try {
     const v = await db.prepare("SELECT value FROM meta WHERE key = 'schema'").first();
@@ -93,6 +93,19 @@ async function ensureSchema(db) {
   ]);
   // Version 2: moves belong to a delivery / shipment / count
   try { await db.prepare('ALTER TABLE moves ADD COLUMN batch_id TEXT').run(); } catch (e) { /* already there */ }
+  // Version 11: Part IDs with at least 4 digits (3 → 0003); SKUs made from the old ID follow
+  try {
+    const { results: short } = await db.prepare("SELECT id, part_no FROM parts WHERE LENGTH(part_no) < 4 AND part_no GLOB '[0-9]*'").all();
+    for (const p of short) {
+      const np = p.part_no.padStart(4, '0');
+      try {
+        await db.batch([
+          db.prepare('UPDATE parts SET part_no = ? WHERE id = ?').bind(np, p.id),
+          db.prepare("UPDATE variants SET sku = ? || SUBSTR(sku, ?) WHERE part_id = ? AND (sku = ? OR sku LIKE ? || '-%')").bind(np, p.part_no.length + 1, p.id, p.part_no, p.part_no),
+        ]);
+      } catch (e) { console.error('pad part id', p.part_no, e.message); }
+    }
+  } catch (e) { /* parts table not there yet */ }
   // Version 10: colours became "types" (colour, size…); each type can have its own sell price (NULL = the part's)
   try { await db.prepare('ALTER TABLE variants ADD COLUMN sell_pence INTEGER').run(); } catch (e) { /* already there */ }
   // Version 9: low stock alerts. track = 1: watch this part; low_at: a colour (new stock) is low when its stock is at or below this
@@ -177,10 +190,12 @@ function rangeNum(v) {
   if (!Number.isInteger(n) || n < 0 || n > 999999) throw new HttpError(400, 'Number range looks wrong');
   return n;
 }
+// Part IDs are shown with at least 4 digits: 3 → 0003
+const pad4 = (v) => { const s = String(v ?? '').trim(); return /^\d{1,3}$/.test(s) ? s.padStart(4, '0') : s; };
 function partNo(v) {
   const s = String(v ?? '').trim();
   if (!PART_NO_RE.test(s)) throw new HttpError(400, 'Part ID must be a number (up to 6 digits)');
-  return s;
+  return pad4(s);
 }
 function cleanSku(v) {
   const s = String(v ?? '').trim().toUpperCase().replace(/\s+/g, '-');
@@ -191,7 +206,7 @@ function cleanSku(v) {
 // Suggested SKU: Part ID, then the colour, then -U for used. e.g. 1023, 1023-RED, 1023-RED-U
 function skuFor(no, colour, used) {
   const c = String(colour || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '');
-  return [no, c, used ? 'U' : ''].filter(Boolean).join('-');
+  return [pad4(no), c, used ? 'U' : ''].filter(Boolean).join('-');
 }
 function uuid(v, what = 'Record') {
   if (!UUID_RE.test(String(v || ''))) throw new HttpError(400, `${what} is missing`);
@@ -777,7 +792,7 @@ async function nextFreeId(db, cat) {
   const { results } = await db.prepare('SELECT CAST(part_no AS INTEGER) AS n FROM parts WHERE CAST(part_no AS INTEGER) BETWEEN ? AND ?')
     .bind(cat.range_from, cat.range_to).all();
   const used = new Set(results.map((r) => r.n));
-  for (let n = cat.range_from; n <= cat.range_to; n++) if (!used.has(n)) return String(n);
+  for (let n = cat.range_from; n <= cat.range_to; n++) if (!used.has(n)) return pad4(n);
   return null;
 }
 function moveStmt(db, m, who, now) {

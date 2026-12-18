@@ -68,9 +68,11 @@ function niceDateTime(iso) {
 // Phones: don't jump into the first box when a form opens (the keyboard covers the form). PCs: do.
 function deskFocus(el) { if (el && matchMedia('(hover: hover) and (pointer: fine)').matches) el.focus(); }
 // Suggested SKU: Part ID, colour, -U for used (the server makes the same suggestion)
+// Part IDs are shown with at least 4 digits: 3 → 0003
+const pad4 = (v) => { const s = String(v ?? '').trim(); return /^\d{1,3}$/.test(s) ? s.padStart(4, '0') : s; };
 function skuFor(no, colour, used) {
   const c = String(colour || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '');
-  return [no, c, used ? 'U' : ''].filter(Boolean).join('-');
+  return [pad4(no), c, used ? 'U' : ''].filter(Boolean).join('-');
 }
 
 class ApiError extends Error { constructor(msg, status, data) { super(msg); this.status = status; this.data = data; } }
@@ -658,6 +660,7 @@ function openPartForm(formEl, p, done, onCancel) {
   }
   f.elements.category_id.addEventListener('change', () => checkId(true));
   f.elements.part_no.addEventListener('input', () => { checkId(false); fillSkus(); });
+  f.elements.part_no.addEventListener('blur', () => { f.elements.part_no.value = pad4(f.elements.part_no.value); fillSkus(); });
   f.addEventListener('input', (ev) => { if (ev.target.name === 'v_colour') fillSkus(); });
   checkId(false); fillSkus();
 
@@ -741,7 +744,7 @@ function openPartForm(formEl, p, done, onCancel) {
     if (sell === undefined) return toast(t('Sell price looks wrong'));
     const namePt = f.elements.name_pt.value.trim(), notesPt = f.elements.notes_pt.value.trim();
     const ptTouched = namePt !== (p?.name_pt || '') || notesPt !== (p?.notes_pt || '');
-    const body = { part_no: f.elements.part_no.value.trim(), name: f.elements.name.value, order_name: f.elements.order_name.value,
+    const body = { part_no: pad4(f.elements.part_no.value), name: f.elements.name.value, order_name: f.elements.order_name.value,
       category_id: f.elements.category_id.value, cost_pence: cost, sell_pence: sell, notes: f.elements.notes.value,
       cost_cur: fx.cur, cost_orig: fx.orig, cost_rate: fx.rate,
       ...(ptTouched ? { name_pt: namePt, notes_pt: notesPt, pt_manual: !!(namePt || notesPt) } : {}) };
@@ -901,7 +904,7 @@ function buildImport(input, chosenId, overrides = {}) {
       const line = book ? hi + i + 2 : hi + i + 2;
       const filled = r.map((x) => String(x ?? '').trim()).filter(Boolean);
       if (!filled.length) return; // empty row
-      const no = get(r, 'part_no').replace(/\.0+$/, '');
+      const no = pad4(get(r, 'part_no').replace(/\.0+$/, ''));
       const name = get(r, 'name');
       const fail = (why) => bad.push({ line, tab, si, raw: r, why });
       // a heading is a row with one filled cell in capitals (merged heading cells land in the first column, so any column counts)
@@ -997,8 +1000,8 @@ function buildImport(input, chosenId, overrides = {}) {
   // numbers inside a category's sub-categories are skipped, so new IDs stay in that category itself
   function nextId(c) {
     for (let n = c.range_from; n <= c.range_to; n++) {
-      if (usedNos.has(String(n)) || [...CATS, ...newSubs.values()].some((s) => s.parent_id === c.id && !s.deleted && inRange(s, n))) continue;
-      usedNos.add(String(n)); return String(n);
+      if (usedNos.has(pad4(n)) || [...CATS, ...newSubs.values()].some((s) => s.parent_id === c.id && !s.deleted && inRange(s, n))) continue;
+      usedNos.add(pad4(n)); return pad4(n);
     }
     return null;
   }
