@@ -320,7 +320,8 @@ async function pageParts(tab) {
       const thumb = p.photo_id ? `<img class="thumb" src="api/photos/${esc(p.photo_id)}?size=thumb" alt="" loading="lazy">` : '<div class="thumb none"></div>';
       const neg = all.some((v) => v.stock < 0);
       const li = lowInfo(p), oq = onOrderQty(p);
-      const lowTags = (li ? `<span class="badge low-tag">${t('Low')}</span>` : '') + (oq ? `<span class="badge amber">${t('Ordered')}</span>` : '');
+      const out = !p.deleted && vs.length && newQ <= 0; // no new stock at all (used stock doesn't count)
+      const lowTags = (out ? `<span class="badge out-tag">${t('Out of stock')}</span>` : li ? `<span class="badge low-tag">${t('Low')}</span>` : '') + (oq ? `<span class="badge amber">${t('Ordered')}</span>` : '');
       return `<li class="card" data-id="${p.id}">
         <div class="head has-thumb" tabindex="0" role="button" aria-expanded="false">${thumb}<div>
           <div class="title">${esc(PN(p))}${p.deleted ? `<span class="badge grey">${t('Archived')}</span>` : ''}${neg ? `<span class="nbadge">${t('Below zero')}</span>` : ''}</div>

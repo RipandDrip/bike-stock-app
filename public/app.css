@@ -1051,7 +1051,8 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .top nav > :nth-child(8) { --r: 1.2deg; }
 @media (max-width: 1000px) { .top nav.open > :nth-child(8) { animation-delay: .35s; } }
 /* low stock */
-.badge.low-tag { background: #c0271d; color: #fff; }
+.badge.low-tag { background: #ff8a1f; color: #1a0f08; }
+.badge.out-tag { background: #c0271d; color: #fff; }
 .card .row3 .tags { display: flex; gap: 6px; flex: none; align-items: center; }
 .card .row3 .tags .badge { margin: 0; }
 .track-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 4px 0 12px; }
