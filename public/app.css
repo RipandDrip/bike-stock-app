@@ -1075,3 +1075,7 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .vrow .vprices { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: -2px; }
 .vrow .vprices label { font-size: .8rem; margin: 0; }
 .vrow .vprices input { margin-top: 2px; }
+#more-row.more-grid:not([hidden]) { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: start; }
+.more-grid .more-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip.stock-tgl b { margin-left: 8px; padding: 1px 7px; border-radius: 9px; background: var(--muted, #6b5546); color: #fff; font-size: .8em; }
+.chip.stock-tgl[aria-pressed="true"] b { background: #3d7a3a; }

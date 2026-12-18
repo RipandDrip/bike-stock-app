@@ -219,7 +219,7 @@ async function pageLow(host) {
 
 // ===================== PARTS =====================
 // top: one main category or '' (all); subs: any number of its sub-categories (none = the whole main category)
-const F = { q: '', top: '', subs: [], arch: false };
+const F = { q: '', top: '', subs: [], arch: false, stock: false };
 
 const byName = (a, b) => PN(a).localeCompare(PN(b), LANG === 'pt' ? 'pt-BR' : 'en-GB', { sensitivity: 'base', numeric: true });
 // Parts page: tabs Parts and Low stock
@@ -238,8 +238,9 @@ async function pageParts(tab) {
   app.innerHTML = partsTabs('all') + `
     <div class="page-head"><h2>${t('All parts')}</h2><span class="cat-btns"><button class="ybox small white" id="more" type="button" aria-expanded="false" aria-label="${esc(t('More'))}">⋯</button>
       <button class="ybox small" id="add" type="button">+ ${t('New part')}</button></span></div>
-    <div id="more-row" class="chips" hidden><button class="chip" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="chip" id="gs" type="button">🔄 ${t('Check my Google Sheet')}</button><button class="chip" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
+    <div id="more-row" class="chips more-grid" hidden><div class="more-acts"><button class="chip" id="imp" type="button">📥 ${t('Import from Excel')}</button><button class="chip" id="gs" type="button">🔄 ${t('Check my Google Sheet')}</button><button class="chip" id="exp" type="button">⬇ ${t('Download my parts list')}</button>
       <button type="button" class="chip" id="arch-btn" aria-pressed="${F.arch}">🗄 ${t('Show archived parts')}</button></div>
+      <div class="more-filters"><button type="button" class="chip stock-tgl" id="stock-btn" aria-pressed="${F.stock}">📦 ${t('In stock only')}<b>${F.stock ? t('On') : t('Off')}</b></button></div></div>
     <input id="q" type="search" placeholder="${esc(t('Search: name, order name, Part ID or SKU'))}" value="${esc(F.q)}" style="margin-bottom:14px">
     <div id="filters"></div>
     <div id="form"></div>
@@ -266,6 +267,8 @@ async function pageParts(tab) {
   const moreRow = document.getElementById('more-row');
   if (F.arch) moreRow.hidden = false;
   document.getElementById('more').onclick = (ev) => { moreRow.hidden = !moreRow.hidden; ev.currentTarget.setAttribute('aria-expanded', String(!moreRow.hidden)); };
+  const setStock = (on) => { F.stock = on; const b = document.getElementById('stock-btn'); b.setAttribute('aria-pressed', String(on)); b.querySelector('b').textContent = on ? t('On') : t('Off'); render(); };
+  document.getElementById('stock-btn').onclick = () => setStock(!F.stock);
   document.getElementById('arch-btn').onclick = (ev) => { F.arch = !F.arch; ev.currentTarget.setAttribute('aria-pressed', String(F.arch)); render(); };
   const q = document.getElementById('q');
   q.addEventListener('input', () => { F.q = q.value; render(); });
@@ -275,9 +278,11 @@ async function pageParts(tab) {
     const subs = F.top ? subCats(F.top) : [];
     return `<div class="chips">${mainCats().map((c) => `<button type="button" class="chip" data-top="${c.id}" aria-pressed="${F.top === c.id}">${esc(CN(c))}</button>`).join('')}</div>
       ${subs.length ? `<div class="chips sub-chips">${subs.map((c) => `<button type="button" class="chip" data-sub="${c.id}" aria-pressed="${F.subs.includes(c.id)}">${esc(CN(c))}</button>`).join('')}</div>` : ''}
+      ${F.stock ? `<p class="note">📦 ${t('In stock only')} · <button type="button" class="btn-plain" data-stock-off>${t('Show all')}</button></p>` : ''}
       ${F.arch ? `<p class="note">🗄 ${t('Showing archived parts')} · <button type="button" class="btn-plain" data-arch-off>${t('Back to normal')}</button></p>` : ''}`;
   }
   document.getElementById('filters').onclick = (ev) => {
+    if (ev.target.closest('[data-stock-off]')) return setStock(false);
     const b = ev.target.closest('[data-top],[data-sub],[data-arch-off]');
     if (!b) return;
     if (b.hasAttribute('data-arch-off')) { F.arch = false; document.getElementById('arch-btn').setAttribute('aria-pressed', 'false'); }
@@ -288,6 +293,7 @@ async function pageParts(tab) {
 
   function matches(p) {
     if (!!p.deleted !== F.arch) return false;
+    if (F.stock && !liveVariants(p).some((v) => !v.used && v.stock > 0)) return false; // In stock only: some new stock
     const vs = liveVariants(p);
     const s = F.q.trim().toLowerCase();
     // typing a search looks in every category
