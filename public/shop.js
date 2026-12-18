@@ -151,7 +151,6 @@ function priceSpan(p) {
 }
 const newVs = (p) => p.variants.filter((v) => !v.used);
 const isLow = (p) => p.track && newVs(p).some((v) => v.stock <= (p.low_at ?? 1));
-const OPEN = new Set();
 let FIRST_VIEW = true;
 function showParts() {
   // opening the shop page shows the first main category (tap it again for everything)
@@ -168,25 +167,31 @@ function showParts() {
   wireTabs();
   const listEl = app.querySelector('#list');
   const byName = (a, b) => PN(a).localeCompare(PN(b), LOCALE(), { sensitivity: 'base', numeric: true });
+  // out of stock: +/− stay visible but greyed out and can't be used
+  const qtyBox = (v) => {
+    const off = v.stock > 0 ? '' : 'disabled';
+    return `<div class="qty${off ? ' off' : ''}" data-vid="${v.id}" data-max="${Math.max(0, v.stock)}"><button type="button" class="x" data-d="-1" aria-label="${esc(t('Less'))}" ${off}>−</button>
+      <input type="number" inputmode="numeric" min="0" max="${Math.max(0, v.stock)}" step="1" value="${off ? '' : BASKET[v.id] || ''}" placeholder="0" aria-label="${esc(t('Quantity'))}" ${off}>
+      <button type="button" class="x" data-d="1" aria-label="${esc(t('More'))}" ${off || ((BASKET[v.id] || 0) >= v.stock ? 'disabled' : '')}>+</button></div>`;
+  };
   function card(p) {
     const vs = newVs(p), used = p.variants.filter((v) => v.used);
-    const n = vs.reduce((a, v) => a + v.stock, 0), u = used.reduce((a, v) => a + v.stock, 0);
+    const n = vs.reduce((a, v) => a + v.stock, 0);
     const due = vs.reduce((a, v) => a + (v.on_order || 0), 0);
     const tags = (vs.length && n <= 0 ? `<span class="badge out-tag">${t('Out of stock')}</span>` : isLow(p) ? `<span class="badge low-tag">${t('Low')}</span>` : '')
-      + (due ? `<span class="badge amber">${t('On order')}</span>` : '') + (used.length ? `<span class="badge used-tag">${t('Used: {n}', { n: u })}</span>` : '');
-    const open = OPEN.has(p.id) || p.variants.some((v) => BASKET[v.id]);
+      + (due ? `<span class="badge amber">${t('On order')}</span>` : '');
     const notes = LANG === 'pt' && p.notes_pt ? p.notes_pt : p.notes;
-    const diffSell = new Set(vs.map((v) => sellOf(p, v))).size > 1;
+    const diffSell = new Set(p.variants.map((v) => sellOf(p, v))).size > 1;
+    // every type (and used version) has its own line with +/−, right on the card
     return `<li class="card shop-part" data-pid="${p.id}">
-      <div class="head has-thumb" tabindex="0" role="button" aria-expanded="${open}">${p.photo_id ? `<a href="api/shop/photos/${p.photo_id}" target="_blank" rel="noopener" data-photo><img class="thumb" loading="lazy" alt="" src="api/shop/photos/${p.photo_id}?size=thumb"></a>` : '<div class="thumb none"></div>'}
+      <div class="head has-thumb">${p.photo_id ? `<a href="api/shop/photos/${p.photo_id}" target="_blank" rel="noopener"><img class="thumb" loading="lazy" alt="" src="api/shop/photos/${p.photo_id}?size=thumb"></a>` : '<div class="thumb none"></div>'}
         <div><div class="title">${esc(PN(p))}</div>
           <div class="alt">ID: ${esc(p.part_no)} · ${t('Sell')}: ${priceSpan(p)}</div>
-          <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${t('Stock: {n}', { n })}${vs.length > 1 ? ' · ' + t('{n} types', { n: vs.length }) : ''}</span><span class="tags">${tags}</span></div></div></div>
-      <div class="details" ${open ? '' : 'hidden'}>${notes ? `<p class="note shop-notes">${esc(notes)}</p>` : ''}${p.variants.map((v) => `<div class="shop-v">
-        <div><b>${esc(versionName(v) || t('Standard'))}</b> <small class="note">${esc(v.sku)}</small><br><span class="${v.stock > 0 ? '' : 'neg'}">${esc(stockText(v.stock))}</span>${v.on_order ? ` <span class="badge amber">${t('On order: {n}', { n: v.on_order })}</span>` : ''}${diffSell && !v.used ? ` <small class="note">· ${money(sellOf(p, v))}</small>` : ''}</div>
-        <div class="qty" data-vid="${v.id}"><button type="button" class="x" data-d="-1" aria-label="${esc(t('Less'))}">−</button>
-          <input type="number" inputmode="numeric" min="0" max="1000" step="1" value="${BASKET[v.id] || ''}" placeholder="0" aria-label="${esc(t('Quantity'))}">
-          <button type="button" class="x" data-d="1" aria-label="${esc(t('More'))}">+</button></div></div>`).join('')}</div></li>`;
+          <div class="sub row3"><span>${esc(catPath(p.category_id))} · ${t('Stock: {n}', { n })}</span><span class="tags">${tags}</span></div>
+          ${notes ? `<div class="note shop-notes">${esc(notes)}</div>` : ''}</div></div>
+      <div class="shop-lines">${[...vs, ...used].map((v) => `<div class="shop-v">
+        <div><b>${esc(versionName(v) || t('Standard'))}</b> <small class="note">${esc(v.sku)}</small><br><span class="${v.stock > 0 ? '' : 'neg'}">${esc(stockText(v.stock))}</span>${diffSell || v.used ? ` · ${money(sellOf(p, v))}` : ''}${v.on_order ? ` <span class="badge amber">${t('On order: {n}', { n: v.on_order })}</span>` : ''}</div>
+        ${qtyBox(v)}</div>`).join('')}</div></li>`;
   }
   function draw() {
     const q = STATE.q.trim().toLowerCase();
@@ -216,24 +221,21 @@ function showParts() {
     else if (b.hasAttribute('data-stock')) STATE.stock = !STATE.stock;
     showParts();
   });
+  // never more than is in stock
   function setQty(box, n) {
-    n = Math.max(0, Math.min(1000, Math.floor(Number(n) || 0)));
+    const max = Number(box.dataset.max) || 0;
+    const want = Math.max(0, Math.floor(Number(n) || 0));
+    n = Math.min(max, 1000, want);
+    if (want > n) toast(t('Only {n} in stock', { n: max }));
     if (n) BASKET[box.dataset.vid] = n; else delete BASKET[box.dataset.vid];
     box.querySelector('input').value = n || '';
+    box.querySelector('[data-d="1"]').disabled = n >= max;
     saveBasket();
   }
-  const toggle = (head) => {
-    const li = head.closest('.card'), det = li.querySelector('.details');
-    det.hidden = !det.hidden; head.setAttribute('aria-expanded', String(!det.hidden));
-    if (det.hidden) OPEN.delete(li.dataset.pid); else OPEN.add(li.dataset.pid);
-  };
   listEl.addEventListener('click', (ev) => {
-    if (ev.target.closest('[data-photo]')) return;
     const b = ev.target.closest('[data-d]');
-    if (b) { const box = b.closest('.qty'); setQty(box, (BASKET[box.dataset.vid] || 0) + Number(b.dataset.d)); return; }
-    const head = ev.target.closest('.head'); if (head) toggle(head);
+    if (b) { const box = b.closest('.qty'); setQty(box, (BASKET[box.dataset.vid] || 0) + Number(b.dataset.d)); }
   });
-  listEl.addEventListener('keydown', (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.classList.contains('head')) { ev.preventDefault(); toggle(ev.target); } });
   listEl.addEventListener('change', (ev) => { const box = ev.target.closest('.qty'); if (box) setQty(box, ev.target.value); });
 }
 
@@ -255,7 +257,10 @@ function showBasket() {
   const f = app.querySelector('form');
   f.addEventListener('change', (ev) => {
     const id = ev.target.dataset.vid; if (!id) return;
-    const n = Math.max(0, Math.min(1000, Math.floor(Number(ev.target.value) || 0)));
+    const st = Math.max(0, variantById(id)?.stock || 0);
+    const want = Math.max(0, Math.floor(Number(ev.target.value) || 0));
+    const n = Math.min(1000, st, want);
+    if (want > n) toast(t('Only {n} in stock', { n: st }));
     if (n) BASKET[id] = n; else delete BASKET[id];
     saveBasket(); showBasket();
   });

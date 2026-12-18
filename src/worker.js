@@ -1776,6 +1776,12 @@ async function handleShop(request, db, parts, url, env, ctx) {
     if (recent.n >= REQUESTS_PER_HOUR) throw new HttpError(429, 'Too many requests this hour. Please wait a little.');
     const vs = await variantsByIds(db, lines.map((l) => l.variant_id));
     for (const l of lines) if (!vs[l.variant_id] || vs[l.variant_id].deleted || vs[l.variant_id].part_deleted) throw new HttpError(400, 'A part in your basket is no longer available. Refresh the page.');
+    // shops can't ask for what isn't there: out of stock, or more than is in stock
+    for (const l of lines) {
+      const st = await stockOf(db, l.variant_id), v = vs[l.variant_id];
+      if (st <= 0) throw new HttpError(400, `${v.sku} is out of stock. Remove it from your basket.`);
+      if (l.qty > st) throw new HttpError(400, `Only ${st} of ${v.sku} in stock. Lower the quantity.`);
+    }
     const id = crypto.randomUUID();
     const max = await db.prepare('SELECT COALESCE(MAX(req_no), 0) AS m FROM requests').first();
     const reqNo = max.m + 1;

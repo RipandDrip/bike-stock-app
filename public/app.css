@@ -1079,3 +1079,9 @@ details.box summary { cursor: pointer; font-weight: 700; }
 .more-grid .more-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip.stock-tgl b { margin-left: 8px; padding: 1px 7px; border-radius: 9px; background: var(--muted, #6b5546); color: #fff; font-size: .8em; }
 .chip.stock-tgl[aria-pressed="true"] b { background: #3d7a3a; }
+.shop-list .shop-lines { border-top: 2px dashed var(--muted); margin-top: 10px; padding: 0 14px; }
+.shop-list .shop-notes { margin-top: 4px; font-size: .85rem; }
+.shop-list .qty .x[disabled] { opacity: .35; cursor: default; }
+.shop-list .qty.off { opacity: .4; }
+.shop-list .qty.off input { background: transparent; }
+.shop-list .qty.off .x[disabled] { opacity: 1; }
