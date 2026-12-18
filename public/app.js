@@ -201,7 +201,7 @@ async function pageLow(host) {
   const line = ({ p, l }) => `<li class="card low-line" data-no="${esc(p.part_no)}"><div class="head" tabindex="0" role="button"><div>
       <div class="title">${esc(PN(p))}${p.order_name ? ` <span class="ord-name">(${esc(p.order_name)})</span>` : ''}</div>
       <div class="alt">ID: ${esc(p.part_no)} · ${esc(catPath(p.category_id))}</div>
-      ${l.low.map((v) => `<div class="sub row3"><span>${v.colour ? esc(versionName(v)) + ': ' : ''}${t('Stock: {n}', { n: v.stock })} · ${t('low at {n}', { n: l.at })}</span>${v.on_order ? `<span class="badge amber">${t('Ordered: {n}', { n: v.on_order })}</span>` : ''}</div>`).join('')}
+      ${l.low.map((v) => `<div class="sub row3"><span>${v.colour ? esc(versionName(v)) + ': ' : ''}${t('Stock: {n}', { n: v.stock })} · ${t('low at {n}', { n: l.at })}</span><span class="tags">${v.stock <= 0 ? `<span class="badge out-tag">${t('Out of stock')}</span>` : `<span class="badge low-tag">${t('Low')}</span>`}${v.on_order ? `<span class="badge amber">${t('Ordered: {n}', { n: v.on_order })}</span>` : ''}</span></div>`).join('')}
     </div></div></li>`;
   const toOrder = rows.filter((x) => x.l.state === 'order'), ordered = rows.filter((x) => x.l.state === 'ordered');
   body.innerHTML = !rows.length ? `<p class="check good">${t('Nothing is low. Only parts with Track on are watched.')}</p>` : `
