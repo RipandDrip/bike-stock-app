@@ -2942,6 +2942,11 @@ document.getElementById('tm').addEventListener('click', () => {
   saveSetting('stock-theme', root.dataset.theme);
   syncBars();
 });
+document.getElementById('wd')?.addEventListener('click', () => {
+  const root = document.documentElement;
+  if (root.dataset.wide === 'off') delete root.dataset.wide; else root.dataset.wide = 'off';
+  saveSetting('stock-wide', root.dataset.wide || '');
+});
 function syncBars() {
   const th = document.documentElement.dataset.theme;
   const dark = th ? th === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;

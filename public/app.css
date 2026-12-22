@@ -1088,9 +1088,16 @@ details.box summary { cursor: pointer; font-weight: 700; }
 
 /* Decision 44: wide screens (PC) use the full width; phone layout unchanged */
 @media (min-width: 1100px) {
-  main, .top { max-width: 1500px; }
-  main { padding-left: 28px; padding-right: 28px; }
-  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); column-gap: 22px; align-items: start; }
-  .list > li:not(.card) { grid-column: 1 / -1; }
+  :root:not([data-wide="off"]) main, :root:not([data-wide="off"]) .top { max-width: 1500px; }
+  :root:not([data-wide="off"]) main { padding-left: 28px; padding-right: 28px; }
+  :root:not([data-wide="off"]) .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); column-gap: 22px; align-items: start; }
+  :root:not([data-wide="off"]) .list > li:not(.card) { grid-column: 1 / -1; }
   .auth-wrap { max-width: 440px; }
 }
+
+/* wide/narrow switch (PC only) */
+.tm.wd { display: none; margin-left: 8px; }
+@media (min-width: 1100px) { .tm.wd { display: grid; place-items: center; } }
+.tm.wd .wide { display: none; }   /* icon shows what a tap does */
+:root[data-wide="off"] .tm.wd .wide { display: block; }
+:root[data-wide="off"] .tm.wd .narrow { display: none; }

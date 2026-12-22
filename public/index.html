@@ -9,6 +9,7 @@
   <script>
     // Apply saved dark/light mode before the page draws (no flash)
     try {
+      var w = localStorage.getItem('stock-wide'); if (w) document.documentElement.dataset.wide = w;
       var t = localStorage.getItem('stock-theme'); if (t) document.documentElement.dataset.theme = t;
       var dk = t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
       document.querySelector('meta[name=theme-color]').setAttribute('content', dk ? '#1d0f07' : '#f6efe3');
@@ -19,7 +20,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wght@1,900&family=DM+Sans:ital,wght@0,400;0,700;1,700&display=swap" rel="stylesheet">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=49">
+  <link rel="stylesheet" href="app.css?v=50">
 </head>
 <body>
   <header class="top">
@@ -36,14 +37,18 @@
       <svg class="moon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
       <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
     </button>
+    <button class="tm wd" id="wd" type="button" aria-label="Switch between wide and narrow layout" title="Wide / narrow layout">
+      <svg class="wide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/></svg>
+      <svg class="narrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h7M14 12h7M6 8l4 4-4 4M18 8l-4 4 4 4"/></svg>
+    </button>
   </header>
   <!-- phone menu: yellow tab on the right edge -->
   <button class="mb" id="mb" type="button" aria-label="Menu" aria-expanded="false" aria-controls="mnav"><i></i><i></i><i></i></button>
   <div class="backdrop" id="backdrop" hidden></div>
   <main id="app" aria-live="polite"></main>
   <div id="toast" class="toast" hidden></div>
-  <script src="i18n.js?v=49"></script>
-  <script src="xlsx.js?v=49"></script>
-  <script src="app.js?v=49"></script>
+  <script src="i18n.js?v=50"></script>
+  <script src="xlsx.js?v=50"></script>
+  <script src="app.js?v=50"></script>
 </body>
 </html>
